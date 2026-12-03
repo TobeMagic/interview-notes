@@ -1,572 +1,638 @@
 # Go 并发
 
-对标 Java 并发。GMP 已经在运行时篇，这一篇只讲「怎么用」。
+对标 Java 并发。GMP 调度和 GC 在 Go 运行时篇，这一篇专门讲 channel、select、同步原语、context 和字节高频并发模式。
 
-排版约定：每题先给一句能说出口的答案，再展开，再列会被追问什么。题下紧跟已核对的公开原题。
+每一节按四步法编排：**记忆锚点**（一句口诀）→ **痛点与直觉**（为什么这么设计 + 生活类比）→ **核心机制**（空间图 + 3 个核心组块）→ **考场口述**（30 秒第一人称串词）。
 
 ## channel 基础
 
 ### 1.🌟channel 有哪几种，有缓冲和无缓冲有什么区别？
 
-**一句话**：无缓冲的发送和接收必须同时就绪才能通过（同步）；有缓冲的发送只要缓冲没满就能立刻返回（异步）。
+**记忆锚点**：**无缓冲是「面对面一手交钱一手交货」（强同步）；有缓冲是「快递柜暂存」（满才卡发，空才卡收）**。
 
-```go
-ch := make(chan int)      // 无缓冲
-buf := make(chan int, 3)  // 缓冲 3
+**痛点与直觉**：
+
+多条 goroutine 之间要传递数据或同步信号，如果直接共享一块内存再手写加锁，很容易漏解锁或发生数据竞争。channel 是语言层提供的带锁通信管道：无缓冲就像**两人当面递接力棒**，跑第一棒的伸出手后必须等到下一棒接走才能走；有缓冲就像**小区快递柜**，柜子没满快递员放进去就能转身去送下一单，收件人忙完再来取。
+
+**核心机制**：
+
+```
+无缓冲 make(chan T)     ：发送方 ══[同时就绪才能交接]══► 接收方  （天然 happens-before 同步点）
+有缓冲 make(chan T, 3)  ：发送方 ──► [ 槽0 | 槽1 | 槽2 ] ──► 接收方
+                           （满时发送阻塞）      （空时接收阻塞）
 ```
 
-**展开**：
+1. **缓冲容量决定同步还是异步**：`make(chan T)` 容量为 0，发收必须成对同时就绪；`make(chan T, N)` 只要缓冲区未满，发送不阻塞立即返回，接收只要队列非空也不阻塞。
+2. **用 `len` 和 `cap` 看状态**：`cap(ch)` 是缓冲总槽位数，`len(ch)` 是当前积压的元素个数；工程里不要靠 `if len(ch) < cap(ch)` 来决定发不发，因为判断完瞬间另一条 goroutine 可能已经塞满。
+3. **无缓冲 `chan struct{}` 是最轻同步信号**：空结构体占 0 字节，子任务结束 `close(done)`，主协程 `<-done` 醒来，比 `WaitGroup` 还能直接配合 `select` 超时。
 
-1. 无缓冲：发送方阻塞到有接收方，接收方阻塞到有发送方。这是「同步交接」。
-2. 有缓冲：缓冲没满时发送立即返回，缓冲空时接收阻塞。
-3. 缓冲满时发送阻塞，缓冲空时接收阻塞。
-4. `cap(ch)` 拿容量，`len(ch)` 拿当前缓冲元素数。
+**考场口述**：
 
-**追问：无缓冲 channel 有什么实际用途？** 做同步点：`done := make(chan struct{})`，goroutine 完成后 `close(done)`，主 goroutine `<-done` 等待。比 `WaitGroup` 更轻。
+「channel 按有没有缓冲区分为无缓冲和有缓冲两种。**无缓冲 channel** 的发送和接收必须同时就绪才能完成交接，任意一方先到都会阻塞，所以它本质上是一个同步点，常用 `chan struct{}` 做协程完成通知；**有缓冲 channel** 内部带一个固定容量的环形队列，队列没满时发送方放进去就能立刻返回，实现生产和消费的异步解耦，只有队列满了才阻塞发送、空了才阻塞接收。容量用 `cap` 看，当前积压元素数用 `len` 看。」
 
 **面经**：
 
-- channel 底层和 panic，出现率约 5.32%。channel 的作用约 4.33%。https://www.nowcoder.com/discuss/789864350730162176
-- 关键词统计里 channel 约占 6.24%。https://www.nowcoder.com/discuss/752654728466534400
-- 腾讯校招一面：有缓冲和无缓冲的区别。https://juejin.cn/post/7434352545870184485
+- 牛客 · Go 高频：channel 底层和 panic（约 5.32%）、channel 的作用（约 4.33%）。https://www.nowcoder.com/discuss/789864350730162176
+- 腾讯 · 校招一面：有缓冲和无缓冲的区别。https://juejin.cn/post/7434352545870184485
 
 ### 2.🌟关闭 channel 之后，发送和接收分别会怎样？
 
-**一句话**：发送 panic，接收立刻返回零值且 `ok` 为 false，重复关闭也 panic。
+**记忆锚点**：**关门谢客：再往里寄必 panic，已经进柜的快递照样能取完，取空后再收返回「零值 + false」**。
 
-```go
-ch := make(chan int, 1)
-ch <- 1
-close(ch)
+**痛点与直觉**：
 
-v, ok := <-ch     // v=1, ok=true（先取完缓冲）
-v, ok = <-ch      // v=0, ok=false（已关闭）
-close(ch)         // panic: close of closed channel
-ch <- 2           // panic: send on closed channel
+上游生产完了要通知所有下游收工，如果直接停止发数据，下游就会永远死等在 `<-ch` 上造成 goroutine 泄漏。`close(ch)` 就是往柜台上拉下「本日售罄」的牌子：里面剩下的存货（缓冲数据）消费者依然能依次取走，等货架空了，再伸手拿到的全是「零值 + 没货了(`ok=false`)」，从而优雅退出 `for range`。
+
+**核心机制**：
+
+```
+ch := make(chan int, 1); ch <- 1; close(ch)
+  ├── 接收第 1 次：v, ok := <-ch  ──► v=1, ok=true   （先取完缓冲残余）
+  ├── 接收第 2 次：v, ok := <-ch  ──► v=0, ok=false  （立刻返回零值，绝不阻塞）
+  ├── 再发送：     ch <- 2        ──► panic: send on closed channel
+  └── 重复关闭：   close(ch)      ──► panic: close of closed channel
 ```
 
-**展开**：
+1. **先取完再返回零值**：关闭后并非立刻收不到原有数据，缓冲里的存货读干净后，后续读取才会瞬间返回「类型零值 + `ok=false`」，`for v := range ch` 会自动退出。
+2. **发送与重复关闭直接 panic**：向已关闭的 channel 发数据、或二次 `close` 都会直接触发运行时 panic，所以铁律是「**永远由发送方负责关闭，接收方绝不能关**」。
+3. **利用「读已关闭永远不阻塞」做一对多广播**：主控协程一个 `close(stopCh)`，成百上千条等待 `<-stopCh` 的协程瞬间同时醒来，这就是 `context.Done()` 取消广播的底层原理。多发送方时则改用 `sync.Once`、额外控制 channel 或 `context` 统一关。
 
-1. 关闭后缓冲里的数据还能取完，取完才返回零值。
-2. `for v := range ch` 会在关闭且缓冲取完后自动结束。
-3. 只有发送方应该关闭 channel，接收方不该关。
-4. 多个发送方时不能随便关，因为不知道别人发完没有。
+**考场口述**：
 
-**追问：怎么安全地关闭有多个发送方的 channel？** 用一个额外的「关闭信号」channel，或者用 `sync.Once` 保证只关一次，或者用 `context` 取消。
+「关闭 channel 后，**向它发送数据或再次关闭都会直接 panic**；而**接收操作永远不会阻塞**——如果缓冲区里还有剩余数据会先正常读出来（`ok=true`），读完之后再接收会立刻返回该类型的零值且 `ok=false`，`for range` 也会在此时自动结束。因为重复关闭和向关闭通道写入会崩溃，设计原则是**由发送方关闭、接收方不关**；如果有多个发送方，可以配合 `sync.Once` 或独立的取消信号 `context`。另外利用关闭后所有读操作同时解除阻塞的特性，常用空结构体 channel 做一对多广播通知。」
 
-**追问：关闭 channel 有什么好处？** 广播。`close(ch)` 会让所有阻塞在 `<-ch` 的 goroutine 同时醒来（收到零值）。这是「一对多通知」的常用手法。
+**面经**：
 
-**面经**：字节搜索后端二面：对已关闭的 channel 读写。https://www.nowcoder.com/discuss/668776138512052224
+- 字节 · 搜索后端二面：对已关闭的 channel 读写分别会怎样。https://www.nowcoder.com/discuss/668776138512052224
 
 ### 3.🌟对 nil channel 读写会怎样？
 
-**一句话**：读和写都会永久阻塞。在 `select` 里的 nil channel 分支永远不会被选中。
+**记忆锚点**：**未 `make` 的 channel 是空洞：读死等、写死等、关闭必 panic；放在 `select` 里等于把这扇门暂时封死**。
+
+**痛点与直觉**：
+
+刚写 Go 时声明了 `var ch chan int` 忘记 `make` 就丢进协程去收发，结果程序悄无声息卡死报 deadlock。因为 nil channel 根本没有底层的锁和等待队列，谁碰到它的读写都会被调度器直接挂起永不唤醒。但高手反过来利用这一特性：在 `select` 里把某条通道临时设为 `nil`，就能动态关掉一个监听分支！
+
+**核心机制**：
 
 ```go
-var ch chan int
-ch <- 1     // 永久阻塞
-<-ch        // 永久阻塞
+var ch chan int   // nil channel：没有底层 hchan
+ch <- 1           // 永久阻塞
+<-ch              // 永久阻塞
+close(ch)         // panic: close of nil channel
 
+// 妙用：select 动态开关某条分支
+var out chan int  // 未就绪时为 nil，该 case 永远不被选中；就绪后赋为 realCh
 select {
-case <-ch:  // 永远不会选中
-default:    // 会走这里
+case out <- val:
+case v := <-in:
 }
 ```
 
-**展开**：
+1. **三句定死行为**：对 nil channel **读和写都永久阻塞**，**关闭直接 panic**，而 `len(ch)` 与 `cap(ch)` 返回 `0`。
+2. **`select` 里唯一实战妙用：禁用分支**：写两路输入合并（如 `fan-in`）或带背压的生产者时，一旦某个上游已经关闭返回 `ok=false`，立刻把对应的局部 channel 变量置为 `nil`，下一轮 `select` 就不会疯狂空转读到零值了。
+3. **排查死锁先查有没有忘 `make`**：结构体字段里嵌套 `chan` 而没在构造函数里初始化，是线上协程卡死最常见的原因。
 
-1. nil channel 的唯一用途就是「动态禁用某个 select 分支」。
-2. 判断用 `ch == nil`。
-3. 忘记 `make` 是最常见的 nil channel 来源。
+**考场口述**：
 
-**追问：nil channel 在 select 里有什么用？**
-
-```go
-var out chan int
-if cond {
-    out = ch   // 条件满足才启用这个分支
-}
-select {
-case v := <-out:  // cond 为 false 时 out 是 nil，这个分支被禁用
-}
-```
-
-**面经**：暂无已核对的公开原题。
+「对一个未经 `make` 初始化的 nil channel 进行发送或接收操作，都会**永久阻塞**当前 goroutine；而对 nil channel 调用 `close` 会直接 **panic**。这个特性在工程里有一个很经典的用法：在 `select` 语句中**动态禁用某个分支**。比如在多路合并扇入时，某个上游 channel 读完关闭了，如果不处理，后续每轮 `select` 都会立刻从它读出零值造成死循环；只要把那个局部变量置为 `nil`，这个分支在 `select` 里就永远不会被选中了。」
 
 ### 4.🌟什么情况会 panic，什么情况会阻塞？
 
-| 操作 | nil channel | 已关闭 channel | 正常 channel |
-| --- | --- | --- | --- |
-| 发送 | 永久阻塞 | panic | 缓冲满则阻塞 |
-| 接收 | 永久阻塞 | 返回零值 + false | 空则阻塞 |
-| 关闭 | panic | panic | 正常关闭 |
-| `len` / `cap` | 0 | 剩余缓冲数 | 正常 |
+**记忆锚点**：**记住十字口诀：nil 全阻塞（除 close 炸），已关全 panic（除读不卡），正常看缓冲空和满**。
 
-**一句话**：nil 只阻塞，关闭只 panic（接收除外）。
+**痛点与直觉**：
 
-**面经**：暂无已核对的公开原题。
+面试官最喜欢把 nil、已关闭、正常三种状态，和发送、接收、关闭三种动作交叉起来连环追问。死记 9 个格子肯定会慌，记住一句话：**只有对「已关闭」写入/关闭、或者对「nil」强行关闭才会 panic**；其余反常状态几乎全都是阻塞（只有读取已关闭通道是个特例，立刻拿零值）。
+
+**核心机制**：
+
+```
+操作 \ 状态 │ nil channel    │ 已关闭 channel      │ 正常 channel
+────────────┼────────────────┼─────────────────────┼─────────────────
+发 ch <- v  │ 永久阻塞       │ panic               │ 满则阻塞
+收 <-ch     │ 永久阻塞       │ 立刻零值 (ok=false) │ 空则阻塞
+关 close(ch)│ panic          │ panic               │ 正常关闭唤醒全部
+```
+
+1. **三个必炸（panic）场景**：往已关闭 channel 写、关闭已关闭 channel、关闭 nil channel。
+2. **两个永远不炸也不卡的特例**：读取已关闭 channel（读完缓冲后立刻拿零值 `false`）；在带 `default` 的 `select` 里操作满/空/nil channel 会直接走 `default`。
+3. **阻塞导致的泄漏后果**：如果一个 goroutine 在正常或 nil channel 上阻塞，而再也没有另一端去配对唤醒或用 `context` 取消它，这条 goroutine 和它持有的栈/变量就会永久泄漏直到进程退出。
+
+**考场口述**：
+
+「我把 channel 三个状态和三个操作的 9 种组合用两句话记住：**第一，会直接 panic 的只有三种情况**：向已关闭的 channel 发数据、重复关闭同一个 channel、以及关闭 nil channel。**第二，阻塞与立即返回**：对 nil channel 读写都会永久阻塞；对正常 channel 则是缓冲满时阻塞写、缓冲空时阻塞读；唯一的特例是**读取已关闭的 channel**，既不 panic 也不阻塞，读完剩余缓冲后立刻返回零值和 `false`。」
 
 ### 5.channel 的底层结构是什么？
 
-**一句话**：一个环形缓冲区 + 两个等待队列（发送方和接收方）+ 一把锁。
+**记忆锚点**：**一把互斥锁护着一块环形数组，前后挂着两条双向等待队列（`sendq` / `recvq`），遇上配对的直接免锁穿堂直递**。
 
-```go
-type hchan struct {
-    qcount   uint      // 当前元素数
-    dataqsiz uint      // 缓冲区大小
-    buf      unsafe.Pointer  // 环形缓冲区
-    sendx    uint      // 发送索引
-    recvx    uint      // 接收索引
-    recvq    waitq     // 接收等待队列
-    sendq    waitq     // 发送等待队列
-    lock     mutex
-}
+**痛点与直觉**：
+
+channel 并不是什么无锁黑魔法，它的底层 `hchan` 就是一个带互斥锁的**环形快递柜**。不过它在「已经有接收者正在死等」的时候做了一个极聪明的捷径：**发送者直接把数据写进对面正在休眠的接收者的栈变量里**，连环形缓冲区的门都不用进，省掉一次拷贝和进出队。
+
+**核心机制**：
+
+```
+hchan
+ ├── lock   mutex            （保护下方所有字段）
+ ├── buf    unsafe.Pointer   （环形队列，sendx/recvx 循环指针，qcount 当前元素数）
+ ├── sendq  waitq            （阻塞中的发送者 sudog 链表）
+ └── recvq  waitq            （阻塞中的接收者 sudog 链表）
+
+快路径（直递）：recvq 非空 ──► 发送方直接把值写进对方 sudog 的 elem 地址，唤醒它！
 ```
 
-**展开**：
+1. **三步发送路线**：加锁看 `recvq` 有没有等待者，有就直接拷贝到接收方内存并唤醒；没有且缓冲没满就写入 `buf`；缓冲满了就把自己打包成 `sudog` 挂进 `sendq`，调 `gopark` 休眠让出 M/P。
+2. **直递省一次拷贝、还能跳过缓冲区**：无缓冲 channel 没有 `buf`，必须靠对方已经在 `recvq` 等着完成直递（或自己挂进 `sendq` 等接收者来取）。注意这会直接写另一条 goroutine 的栈，这也是运行时里少有的跨栈写内存特例。
+3. **有锁为什么还快**：一是临界区只有几步指针和元素拷贝，锁粒度极小；二是如果只是一味拿锁拷贝大量大结构体，反而不如直接用 `Mutex` 保护共享切片，不要盲目迷信「channel 一定比锁快」。
 
-1. 发送时如果有等待的接收方，直接把数据交给它（不用进缓冲）。
-2. 否则如果缓冲没满，放进缓冲区。
-3. 否则挂到 `sendq` 等待。
-4. 接收是对称逻辑。
-5. 关闭时唤醒所有等待者。
+**考场口述**：
 
-**追问：为什么 channel 有锁还能高效？** 因为大部分操作只在队列操作时短暂加锁，数据传递本身是内存拷贝。而且很多场景是「有等待者直接交接」，不经过缓冲。
-
-**面经**：暂无已核对的公开原题。
+「channel 底层是运行时里的 `hchan` 结构体，核心由四部分组成：一个**环形数组缓冲区 `buf`** 配合收发下标，**两条等待队列 `sendq` 和 `recvq`**（存着打包成 `sudog` 的协程），以及一把保护整个结构的 **`mutex` 互斥锁**。发送时先抢锁看 `recvq` 里有没有等着的接收方，有的话直接把数据拷贝到接收方的目标地址并唤醒它（零经过缓冲区）；没有就看缓冲区是否未满写入 `buf`；如果满了就把当前 G 挂进 `sendq` 并通过 `gopark` 休眠让出处理器，等接收方来唤醒。」
 
 ## select
 
 ### 6.🌟`select` 是怎么工作的？
 
-**一句话**：同时等待多个 channel 操作，哪个就绪执行哪个；多个就绪时随机选一个；都没就绪且有 `default` 就执行 `default`。
+**记忆锚点**：**把所有 case 洗牌打乱挨个试，谁就绪跑谁，全堵住且没 `default` 就同时挂进所有队列睡觉，谁先醒通知谁**。
 
-```go
-select {
-case v := <-a:
-    fmt.Println("a", v)
-case b <- 1:
-    fmt.Println("sent to b")
-case <-time.After(time.Second):
-    fmt.Println("timeout")
-default:
-    fmt.Println("nothing ready")
-}
+**痛点与直觉**：
+
+如果一条 goroutine 要同时监听「数据来了吗」「超时了吗」「任务被取消了吗」三个 channel，按代码顺序先读第一个，可能直接卡死在第一个通道上，哪怕第二个通道早已取消。`select` 就像**多线电话接线台**：同时盯着好几个分机，哪个灯亮接哪个；万一三个灯同时亮，它故意**抛硬币随机挑一个**，防止总按书写顺序导致排在后面的通道永远饿死。
+
+**核心机制**：
+
+```
+进入 select
+  ├── 生成随机轮询序 pollOrder（防止固定优先级饿死后排 case）
+  ├── 按序扫描全部非 nil 的 case：发现有就绪 ──► 立刻执行该分支并退出
+  ├── 全未就绪且有 default ───────────────────► 立刻跑 default 非阻塞返回
+  └── 全未就绪且无 default ───────────────────► 把当前 G 同时挂进所有通道等待队列，gopark 休眠
+                                                └── 任一通道唤醒后，从其余队列摘除自己
 ```
 
-**展开**：
+1. **真随机公平调度**：每次进入 `select` 都会打乱检查顺序（`pollOrder`），写代码时绝不能假设排在上面的 `case` 一定比下面的先执行（哪怕上面是 `ctx.Done()` 下面有数据，就绪冲突时仍可能先跑数据分支）。
+2. **`select {}` 与 `default` 边界**：带 `default` 就变非阻塞轮询，不要放在没有退路的 `for` 里死循环空转烧 CPU；空 `select {}` 会把当前协程永久挂起（如果全进程只有这一个 G 会直接报 deadlock）。
+3. **只关心信号时省略赋值**：写 `case <-done:` 即可，不需要硬接返回值；`nil` channel 分支会被编译器和运行时直接跳过。
 
-1. 随机选择是为了避免饥饿——固定顺序会让某个 case 永远优先。
-2. 没有 `default` 时阻塞到至少一个就绪。
-3. `time.After` 返回一个 channel，到时间后收到值。但每次调用都会创建定时器，循环里用会泄漏，要用 `time.NewTimer` + `Reset`。
+**考场口述**：
 
-**追问：`select` 里能写 `case <-ch:` 但不读值吗？** 能，只关心「有信号」，不关心值。常用于完成通知。
-
-**追问：`select {}` 空 select 会怎样？** 永久阻塞，导致死锁（如果所有 goroutine 都这样）。可以用来让 main 永不退出，但要小心。
-
-**面经**：暂无已核对的公开原题。
+「`select` 用来同时多路复用多个 channel 的收发。它内部先把所有非 nil 的 case 按**随机顺序**打乱再逐一轮询，只要有就绪的就随机选一个执行，这是为了防止靠前的分支长期饥饿靠后的分支；如果都没就绪且带了 `default`，就立即走 `default` 非阻塞返回；如果没有 `default`，运行时会把当前 goroutine 同时挂进所有涉及 channel 的等待队列中并挂起，等任意一个 channel 就绪将其唤醒后，再把自己从其他队列里摘除。」
 
 ### 7.`select` 能实现超时和取消吗？
 
+**记忆锚点**：**在 `select` 里塞进 `<-ctx.Done()` 和定时器，就能给任意阻塞操作装上撤退逃生门；但循环里千万别直接写 `time.After`**。
+
+**痛点与直觉**：
+
+网络请求卡死或下游不回包，一条 goroutine 就会死等在 `<-respCh` 上永远退不出来。在 `select` 里并排挂一条 `<-ctx.Done()`（上游取消信号）或超时定时器，就能到点立刻脱身。唯一坑点是 `time.After(3*time.Second)` 放进高频 `for` 循环：每次迭代都会新建一个底层计时器挂在运行时里，就算每次都是正常收包走掉了，那个 3 秒计时器也要活满 3 秒才肯被 GC，高 QPS 下直接撑爆内存！
+
+**核心机制**：
+
 ```go
-select {
-case res := <-work():
-    return res
-case <-ctx.Done():
-    return ctx.Err()
-case <-time.After(3 * time.Second):
-    return errors.New("timeout")
+timer := time.NewTimer(3 * time.Second)
+defer timer.Stop()          // 退出记得停表！
+for {
+    timer.Reset(3 * time.Second) // 循环里复用同一个 Timer，不泄露
+    select {
+    case <-ctx.Done():      return ctx.Err()
+    case msg := <-ch:       handle(msg)
+    case <-timer.C:         return errors.New("timeout")
+    }
 }
 ```
 
-**一句话**：能，把 `ctx.Done()` 和 `time.After` 当成额外的 case 就行。
+1. **`time.After` 放循环会攒死计时器**：每次调用都会在堆上建新 `Timer` 并留在运行时四叉堆直到触发，Go 1.23 虽改进了未引用 Timer 的 GC 回收，但在老版本和高频未到期切换场景，用 `time.NewTimer` + `Reset`（或直接用 `context.WithTimeout`）依然最稳。
+2. **退出分支要防另一边泄漏**：`select` 因为超时提前返回了，如果原本跑着工作的子协程往无缓冲 `respCh` 写结果却没人收，子协程就会永久泄漏——给结果 channel 加 1 个缓冲（`make(chan T, 1)`）就能让子协程写完自然退出。
+3. **多级联动走 `ctx.Done()`**：超时、主动取消、父请求断连全收敛到一个 `<-ctx.Done()` 上，比零散传多个定时器干净得多。
 
-**展开**：
+**考场口述**：
 
-1. `ctx.Done()` 在取消或超时时关闭，`<-ctx.Done()` 立刻返回。
-2. `time.After` 每次创建新定时器，高频场景要复用 `Timer`。
-3. 超时后要确保 `work()` 里的 goroutine 也能退出，否则泄漏。
-
-**追问：`time.After` 在循环里有什么问题？** 每次迭代创建一个 `Timer`，在到期前不会被 GC，高 QPS 下会堆积大量定时器。用 `time.NewTimer` 加 `Reset`，或者用 `context.WithTimeout`（内部也复用）。
-
-**面经**：暂无已核对的公开原题。
+「能，标准写法就是在 `select` 里同时监听业务 channel、`<-ctx.Done()` 和超时 channel。有两个实战细节在面试里一定要点出来：第一，**不能在高频 `for` 循环里直接调 `time.After`**，因为每轮都会新建定时器，在触发前一直挂在堆上容易造成内存暴涨，应该把 `time.NewTimer` 提出来并在每轮 `Reset`，或者外层直接用 `context.WithTimeout`；第二，超时提前返回后，如果后台任务正往一个无缓冲 channel 发结果，会永远阻塞泄漏，所以结果 channel 至少要配 1 个缓冲区。」
 
 ## 同步原语
 
 ### 8.🌟`Mutex` 和 `RWMutex` 怎么选？
 
-**一句话**：读写比例悬殊、读操作为主时用 `RWMutex`；写多或者临界区很短时 `Mutex` 更快。
+**记忆锚点**：**先问读写比与临界区长度：极短赋值用 `Mutex`（更快），读远多于写且耗时稍长用 `RWMutex`；两者都绝对不可重入**。
 
-**展开**：
+**痛点与直觉**：
 
-1. `RWMutex` 允许多个读者并发，写者独占。
-2. `RWMutex` 内部有额外的计数和唤醒逻辑，开销比 `Mutex` 大。
-3. 写者优先：有写者在等时，新读者会排队，避免写饥饿。
-4. 临界区极短（几个赋值）时，`RWMutex` 的开销可能超过收益。
+不少人一看到有并发读就条件反射把 `Mutex` 换成 `RWMutex`，以为读锁并发一定更快。其实 `RWMutex` 内部靠原子计数 + 写者信号量 + 读者阻塞控制维护状态，开销明显比轻量 `Mutex` 大；如果锁里面只是读两个整数或从 map 取一个字段（几十纳秒），用 `RWMutex` 反而更慢！更致命的是：Go 的锁**都不认持有协程 ID**，在同一线程里连续加两次锁（或者读锁里调一个又加读/写锁的函数）直接死锁。
 
-**追问：`RWMutex` 能重入吗？** 不能。Go 的锁都不可重入，重入会死锁。要重入得自己封装或者改设计。
+**核心机制**：
 
-**追问：读锁里能升级成写锁吗？** 不能，会死锁。要改数据就重新加写锁，或者用其他同步方式。
+```
+Mutex（两模式防饿死）：
+  ├── 正常模式：新协程直接自旋抢锁（吞吐高），与等待队列头竞争
+  └── 饥饿模式（等待 > 1ms）：锁直接移交队头，新来的乖乖排队（防尾延迟毛刺）
 
-**面经**：暂无已核对的公开原题。
+RWMutex（防写饥饿）：
+  └── 一旦有写锁请求排队，后续新来的读锁全部挡住排队 ──► 所以「读锁里再套读锁」直接死锁！
+```
+
+1. **看穿 `Mutex` 的自旋与饥饿模式**：正常模式下刚唤醒的协程和新来的协程抢锁往往抢不过，等超 **1ms** 就切进饥饿模式，直接把锁交给队头保证公平；`Mutex` 无竞争只需一次 CAS，写多或临界区极短时比 `RWMutex` 更快。
+2. **为什么连「读锁嵌套读锁」都会死锁**：假设协程 A 拿着读锁，期间协程 B 来申请写锁并卡住排队；此时 A 在内部再调一次 `RLock()`，因为 `RWMutex` 为防写饥饿会挡住 B 之后的所有新读锁，结果 A 等 B 让路、B 等 A 放第一把读锁——直接互相死锁！
+3. **绝对不能拷贝已经用过的锁**：`Mutex` 内部维护着状态整数和等待人数，值拷贝等于复制出另一份假锁状态，用 `go vet` 的 `copylocks` 可以静态抓出来。
+
+**考场口述**：
+
+「`Mutex` 是互斥锁，内部有正常模式和饥饿模式，正常模式靠自旋提高吞吐，当协程等待超过 1ms 切到饥饿模式直接把锁交给队头防止饿死。`RWMutex` 允许多个读者并发、写者独占，适合**读远多于写且临界区耗时稍长**的场景；如果只是几行赋值或查一个短字段，或者写操作多，直接用 `Mutex` 更轻更快。特别要注意两点：**Go 的锁全都不可重入**——哪怕是 `RWMutex` 在读锁里再套一次读锁，一旦中间插进一个等待的写锁就会立刻死锁；另外锁使用后绝不能值拷贝。」
 
 ### 9.🌟`sync.Once` 保证什么？
 
-**一句话**：`Do(f)` 在并发调用下只执行一次 `f`，其他调用阻塞等待第一次完成。
+**记忆锚点**：**并发千军万马调 `Do(f)`，也只执行一次且等它彻底跑完才一起放行；就算里面 panic 了也算「办完了」**。
+
+**痛点与直觉**：
+
+做全局配置懒加载时，很多新手会手写「双重检查锁（DCL）」：`if !done { lock(); if !done { init(); done = true } }`。如果忘了用 `atomic.Load` 去读 `done`，在并发指令重排和竞态下，第二条协程可能看到 `done = true` 却读到一个还没写完字段的半成品对象！`sync.Once` 把「原子读快路径 + 互斥慢路径 + `defer` 置位」封装成两行代码，把并发懒加载的坑一次填平。
+
+**核心机制**：
 
 ```go
-var (
-    once sync.Once
-    cfg  *Config
-)
-
-func GetConfig() *Config {
-    once.Do(func() { cfg = load() })
-    return cfg
+type Once struct {
+    done atomic.Uint32   // 0 未执行，1 已执行
+    m    Mutex
 }
+func (o *Once) Do(f func()) {
+    if o.done.Load() == 0 { o.doSlow(f) } // 快路径：只读一次原子变量
+}
+// doSlow 内部：加锁二判 ──► defer o.done.Store(1) ──► f()
 ```
 
-**展开**：
+1. **强保证「不仅只跑一次，还必须跑完才放行」**：如果 A 正在执行 `f()` 耗时 50ms，此时 B 调 `once.Do(f)` 不会直接跳过拿半成品，而是阻塞在 `m.Lock()` 上等到 `f()` 执行结束才返回。
+2. **用 `defer` 置 `done = 1` 的后果**：就算 `f()` 内部发生 `panic`，`defer` 依然会把 `done` 设为 1，之后再调 `once.Do` 也不会重试！如果业务需要失败可重试，得用带错误标志的 `Mutex` 或 Go 1.21+ 的 `sync.OnceValue` / `OnceFunc`。
+3. **千万别在 `f()` 内部递归调同一个 `once.Do`**：因为慢路径全程握着互斥锁 `m`，嵌套调用自己立刻死锁。
 
-1. 即使 `f` panic，`Once` 也会标记为已执行，后续调用不会再执行。
-2. 适合单例初始化、全局配置加载。
-3. 内部用 `atomic` + `Mutex` 实现，快路径无锁。
+**考场口述**：
 
-**追问：`Once` 里 panic 了怎么办？** 会传播 panic，且标记为已完成。如果希望失败后能重试，得自己实现（用 `Mutex` + 标志位）。
-
-**面经**：暂无已核对的公开原题。
+「`sync.Once` 用来保证并发场景下某个初始化函数**严格只执行一次**，常用于单例和全局配置加载。它内部是一个 `atomic.Uint32` 状态位配一把 `Mutex`：外层先用原子读做无锁快路径，一旦 `done == 1` 直接返回；如果是首次进入就加锁做双重检查，并且用 **`defer` 在函数结束时才把状态置为 1**。这保证了两点：第一，其他并发调用者在第一次初始化完成之前会阻塞等待，不会拿到半成品；第二，即使函数里发生 panic，也会标记为已执行，后续不会再重跑。另外注意不能在回调里再调同一个 `Once`，会死锁。」
 
 ### 10.`sync.Pool` 什么时候用？
 
-**一句话**：复用临时对象，减少 GC 压力。适合「创建成本高、生命周期短、可重置」的对象。
+**记忆锚点**：**临时对象中转站（每 P 私有免锁借还），专治高频短命大对象压爆 GC；但随时可能被 GC 一锅端，借前记得 `Reset`**。
 
-```go
-var bufPool = sync.Pool{
-    New: func() any { return new(bytes.Buffer) },
-}
+**痛点与直觉**：
 
-b := bufPool.Get().(*bytes.Buffer)
-b.Reset()
-// 用完
-bufPool.Put(b)
+高并发 HTTP/RPC 服务里，每个请求都要分配一个 4KB 的 `bytes.Buffer` 或序列化结构体，用完立刻丢掉——每秒 10 万 QPS 就是每秒造 400MB 垃圾，GC 累得喘不过气、CPU 占比飙高。`sync.Pool` 像**食堂门口的餐盘回收车**：每个 P 自己守着一只专用餐盘位（拿放免锁），不够了去别的 P 偷，吃完洗干净（`Reset`）放回去给下个请求复用。
+
+**核心机制**：
+
+```
+sync.Pool（底层给每个 P 分配一个 local 槽位）
+  ├── private（单格，当前 P 专属读写完全无锁）
+  └── shared （双端队列，当前 P 放/拿头部；别的 P 饿了来尾部偷）
+
+Get() 顺序：本 P private ──► 本 P shared ──► 偷别的 P ──► 找 victim ──► 调 New()
+GC 发生时：旧 pool 搬进 victim 兜底一轮，下一轮 GC 彻底清光！
 ```
 
-**展开**：
+1. **只放「创建贵、短命、可洗白（Reset）」的临时对象**：`bytes.Buffer`、编码器、Netpoll/Gin 的请求 Context 和临时切片缓冲；**绝不要放数据库连接池或带状态长寿命对象**，因为 GC 随时把它清零。
+2. **必须防脏数据和防内存膨胀**：`Get()` 出来的旧对象里残留着上个请求的数据，**用前或还前必须 `Reset()`**；如果某个畸形大请求把一个 `bytes.Buffer` 撑大到了 64MB，还回去之前最好检查容量丢弃过大的对象（Go 标准库 `fmt` 就是超过 64KB 就不放回 Pool）。
+3. **Go 1.13 起用 `victim` 缓存防止 GC 后延迟毛刺**：以前一次 GC 直接把 Pool 清空导致瞬间全量重建；现在 GC 先把现役池移到 `victim` 过渡一轮，第二次 GC 才真正回收。
 
-1. Pool 里的对象随时可能被 GC 清掉，不能依赖它一定存在。
-2. `Get` 返回的是 `any`，要类型断言。
-3. 取出后要 `Reset`，不能假设是干净的。
-4. 每个 P 有自己的私有栈和共享链，减少锁竞争。
+**考场口述**：
 
-**追问：Pool 适合放什么？** `bytes.Buffer`、编码/解码的临时缓冲、结构体对象。不适合放有状态且不能重置的对象、不适合放连接（连接要用连接池）。
-
-**面经**：暂无已核对的公开原题。
+「`sync.Pool` 是并发安全的**临时对象复用池**，用来降低高频分配短命对象带来的 GC 压力，比如 `bytes.Buffer`、编解码缓冲和框架请求上下文。它的高性能来自 per-P 分片设计：每个逻辑处理器 P 都有自己的 `private` 槽和 `shared` 队列，本 P 读写几乎无锁，不够才去偷别的 P 或调 `New`。用它有三点铁律：第一，**不能当长期连接池**，因为 GC 经过两轮（现役转 `victim` 再清除）就会把里面的对象清掉；第二，取出或放回必须 `Reset()` 清空脏数据；第三，超出合理大小的超大 buffer 别放回池里，防止长期占住内存。」
 
 ### 11.`sync.WaitGroup` 怎么用，有什么坑？
 
+**记忆锚点**：**先计数再起协程（`Add` 在 `go` 前），收尾 `defer Done`，千万别复制；Go 1.25 起直接 `wg.Go(fn)` 一步到位**。
+
+**痛点与直觉**：
+
+主协程批派了 10 个异步小工，如果不等全部干完就直接 return，要么任务被主进程带走，要么汇总结果缺斤少两。`WaitGroup` 就是一个带并发计数器的签到板：派工前先往板上写 `+1`，小工干完划掉 `-1`，老板在 `Wait()` 处死等数字归零。最常见的翻车是把 `Add(1)` 写进了小工的协程体里——老板跑太快已经看完黑板是 `0` 散会了，小工才刚拿起粉笔。
+
+**核心机制**：
+
 ```go
+// Go 1.25 之前经典写法（Add 必须在 go 之前！）
 var wg sync.WaitGroup
-for i := 0; i < 10; i++ {
+for _, item := range items {
     wg.Add(1)
-    go func(n int) {
-        defer wg.Done()
-        work(n)
-    }(i)
+    go func() { defer wg.Done(); work(item) }()
 }
 wg.Wait()
+
+// Go 1.25+ 官方新方法：自动原子 Add(1) + go + defer Done()
+wg.Go(func() { work(item) })
 ```
 
-**一句话**：`Add` 加计数，`Done` 减计数，`Wait` 阻塞到计数归零。
+1. **四大传统坑位**：① `Add` 放进 `go` 内部导致 `Wait` 提前越过；② 忘用 `defer wg.Done()` 遇到提前 return 或 panic 导致永久死锁；③ 计数器减成负数直接 panic；④ 传参时按值复制了 `WaitGroup` 导致父子看的不是同一个计数器。
+2. **`WaitGroup` 与 `Add`/`Wait` 并发限制**：不要在还有协程正在 `Wait()` 时同时再从别处调 `Add` 复用同一个 `WaitGroup`（除非旧一轮已经归零返回），会触发内部状态竞态 panic。
+3. **Go 1.25 的 `wg.Go(fn)` 彻底消灭前两坑**：1.25 新增 `WaitGroup.Go`，由标准库保证先原子增计数再启动 goroutine 并自动包好 `Done`；同时 `go vet` 的 `waitgroup` 分析器也能自动抓出错位的 `wg.Add`。
 
-**坑**：
+**考场口述**：
 
-1. `Add` 必须在 `go` 之前调用，否则 `Wait` 可能提前返回。
-2. `Done` 要用 `defer`，保证 panic 时也减。
-3. 不能复制 `WaitGroup`（里面有 `noCopy` 检查）。
-4. 计数为负会 panic。
-
-**追问：`WaitGroup` 和 channel 怎么选？** 只等「全部完成」用 `WaitGroup`；需要收集结果或做扇入扇出用 channel。
-
-**面经**：暂无已核对的公开原题。
+「`sync.WaitGroup` 用来等待一组 goroutine 全部完成，核心就是计数器加减和归零唤醒。使用时有四个经典坑：**第一，`Add` 必须在 `go` 语句之前调用**，放进子协程里会导致主协程 `Wait` 时计数还是 0 直接放行；**第二，`Done` 必须放在 `defer` 里**，防止中途 return 或 panic 导致永久阻塞；**第三，计数减到负数会 panic**；**第四，绝对不能按值传递复制 `WaitGroup`**，必须传指针。另外补充一个新特性：**Go 1.25 新增了 `wg.Go(func())`**，把递增计数、起协程和 `defer Done` 打包成一步，从语法上直接消除了放错位置的问题。」
 
 ### 12.🌟原子操作和锁怎么选？
 
-**一句话**：单个变量的简单读写、计数用原子操作；多个变量的组合操作、复杂临界区用锁。
+**记忆锚点**：**单个变量加减、开关、配置整块替换走 `atomic`（CPU 硬件指令）；多个字段要一起保持一致走 `Mutex`**。
 
-**展开**：
+**痛点与直觉**：
 
-1. `sync/atomic` 提供 `Add`、`Load`、`Store`、`CompareAndSwap`、`Swap`。
-2. Go 1.19 起有 `atomic.Int64` 等类型，比函数式更安全（避免忘记用 atomic）。
-3. 原子操作不能保证「多个操作的原子性」，比如「读-改-写」组合还是要锁。
-4. 原子操作在高竞争下会自旋，性能可能不如锁。
+为了给全局请求数加个 1，或者给服务加一个 `isStopped` 开关，很多人顺手也挂一把 `Mutex`，结果每次读都进锁调度。CPU 硬件原生支持原子指令（CAS / `XADD`）：对单个整数或指针，一条指令就在硬件层面完成读写改，不走协程挂起。但一旦你要同时改「余额」和「流水号」两个变量，原子操作顾得了头顾不了尾，老老实实上锁护住整个临界区。
 
-**追问：`atomic.Value` 能存什么？** 任意类型，但要求所有 `Store` 的类型一致。适合无锁读配置、热更新。
+**核心机制**：
 
-**面经**：暂无已核对的公开原题。
+```
+单变量计数 / 布尔开关 / 热更新整份只读配置 ──► sync/atomic（atomic.Int64 / atomic.Bool / atomic.Value）
+跨多字段不变量 / 复合条件「读-判-写」       ──► sync.Mutex / sync.RWMutex
+```
+
+1. **优先用 Go 1.19+ 的泛型/强类型原子包装**：`atomic.Int64`、`atomic.Bool`、`atomic.Pointer[T]` 把底层的 `int64` 封装在结构体里，彻底防止同一个变量「一半地方用原子操作、另一半地方不小心裸写 `x++`」引发竞争，而且自带防伪共享填充。
+2. **原子操作守不住跨步一致性**：哪怕两行连续的 `a.Add(1)` 和 `b.Add(1)` 都是原子的，两句中间仍可能被别的协程看到「a 涨了 b 没涨」的撕裂态。涉及多变量关联不变量必须用锁。
+3. **`atomic.Value` 专治配置热更新**：它能存任意类型，但要求**每次 `Store` 的具体动态类型完全一致且不能存 `nil`**；读端零锁 `Load()` 拿到整份只读新配置结构体，写端构造完新副本一次 `Store` 切换。
+
+**考场口述**：
+
+「原子操作和锁的核心分工看**临界区保护的是单变量还是多字段不变量**。如果是单一计数器、状态标志位、或者配置热更新（`atomic.Value` / `atomic.Pointer`），优先用 `sync/atomic`，它在 CPU 硬件层一条 CAS 或原子加法搞定，不会把协程挂起调度；Go 1.19 之后推荐直接用 `atomic.Int64` 和 `atomic.Bool` 类型包装，能防止别的地方误裸写。而只要涉及多个变量的关联修改、或者复杂的条件判断加修改，原子操作保不住跨步一致性，必须用 `Mutex`。」
 
 ### 13.什么是数据竞争，`-race` 能查出什么？
 
-**一句话**：两个 goroutine 同时访问同一内存，至少一个是写，且没有同步。`-race` 能检测出这类问题。
+**记忆锚点**：**两个协程同时碰同一块内存、至少一个是写、且中间没同步；`-race` 只抓「测试实际跑出来的交错」，没跑到抓不到**。
 
-```bash
-go test -race ./...
-go run -race main.go
+**痛点与直觉**：
+
+多协程并发写同一个 `int` 或切片，本地测试 100 次看着全过，上线高并发一压结果算错甚至直接崩溃——这就是 Data Race（数据竞争）。Go 编译器自带的 `-race` 检测器就像在每行内存读写后面插了行车记录仪，只要运行期间抓到「两条协程没打招呼就同时读写同一块地址」，当场打印两边完整的调用栈。
+
+**核心机制**：
+
+```
+判定条件（三者同时成立）：A 与 B 两个 goroutine 访同一地址 ∧ 至少一个写 ∧ 无 happens-before 同步
+开启方式：go test -race ./...   （基于 ThreadSanitizer，内存与耗时大涨 5–20 倍）
+局限边界：只查运行时「真正执行到的分支」，覆盖不到或没并发压到的竞态测不出
 ```
 
-**展开**：
+1. **竞争成立的三个要素**：不同 goroutine、同一内存位置（注意写结构体相邻字段不算同一地址，写同一个 slice/map 内部控制字段就算）、至少一个写且缺少 channel/锁/atomic 建立的 happens-before 关系。
+2. **线上别开 `-race`，只在单测和预发压测开**：它会在每次内存读写插桩记向量时钟，CPU 慢 2–10 倍、内存多吃 5–10 倍。
+3. **`-race` 绿了不等于绝对没竞态**：它只审计测试执行覆盖到的路径。单测如果不并发开多个协程跑同一个函数，竞争永远不会被 `-race` 看见。
 
-1. race detector 基于 happens-before 分析，运行时插桩记录内存访问。
-2. 只能检测「实际发生」的竞争，没跑到的分支查不出来。
-3. 开启后性能下降 5–20 倍，只在测试和预发用。
-4. 检测到会打印两个访问的调用栈，直接定位。
+**考场口述**：
 
-**追问：`-race` 没报就说明没竞争吗？** 不说明。它只看实际执行路径，测试覆盖率不够就可能漏。而且它需要真实的并发交错，偶然性很大。
-
-**面经**：暂无已核对的公开原题。
+「数据竞争是指两个以上 goroutine 在没有任何同步措施的情况下，同时访问同一块内存地址，并且至少有一个是写操作。Go 提供 `-race` 编译运行参数（基于 ThreadSanitizer）在运行时插桩，依据 happens-before 关系检测，一旦抓到竞争就会立刻把两个并发访问的完整堆栈打出来。但它有明确的边界：**只适合在测试和预发开**（会有几倍到十几倍的内存和性能开销），而且 **`-race` 没报错也不代表绝对安全**，它只能抓出测试实际触发执行到的分支。」
 
 ### 14.`sync.Map` 和加锁的 map 怎么选？
 
-**一句话**：读多写少、键集合稳定用 `sync.Map`；写多或要遍历全部键用 `RWMutex` + 普通 map。
+**记忆锚点**：**1.24 起 `sync.Map` 内部已换成并发前缀树（不再只是 read+dirty）；读多写少、各协程操作不同 key 用它，强一致遍历与类型安全仍选加锁 map**。
 
-**展开**：
+**痛点与直觉**：
 
-1. `sync.Map` 用「只读副本 + 脏 map」分离读写，读几乎无锁。
-2. 写多时脏 map 频繁升级，比 `RWMutex` 还慢。
-3. `Range` 不是一致性快照，遍历期间可能看到部分更新。
-4. `LoadOrStore` 是原子的「读或写」，适合缓存。
+很多人用 `sync.Map` 踩坑，是因为拿它当成「带锁泛型的 `map[K]V`」去用：写起来到处 `.(string)` 类型断言，想做一次事务性累加还做不了。其实 Go 1.24 把 `sync.Map` 从旧的 `read/dirty` 双表改成了并发 `HashTrieMap`（节点级细粒度同步），性能已经比老版本好得多，但它**依然不保证多步复合原子性和强一致遍历**。
 
-**追问：`sync.Map` 的 `Len()` 准吗？** 不准，是近似值，因为要同时看只读和脏两份。
+**核心机制**：
 
-**面经**：`sync.Map` 底层，出现率约 6.49%。https://www.nowcoder.com/discuss/789864350730162176
+```
+Go 1.24 前：read（原子无锁读） + dirty（Mutex 写） ── 写多反复晋升反而慢
+Go 1.24 起：HashTrieMap（16 路并发前缀树）── 不相交键写入无中心大锁瓶颈
+
+业务选型：
+  ├── sync.Map           ：读多写少、各协程写不相交 key、零值可用（LoadOrStore 原子占位）
+  ├── RWMutex + map[K]V  ：需要精确一致快照、需要泛型强类型、经常查长度或批量更新
+  └── 分片锁 map         ：超高并发读写、需要类型安全且热键集中写（减少单把锁争抢）
+```
+
+1. **必答的版本进化**：面经里 `sync.Map` 90% 考的是「1.24 之前的 `read + dirty` 读写分离与 miss 晋升机制」，主动补一句「Go 1.24 已将其底层替换为并发哈希前缀树（`HashTrieMap`），消除了写新键的晋升抖动」，立刻拉开差距。
+2. **`LoadOrStore` 解决并发缓存穿透写**：想「查不到就初始化放进去，同时保证只存进去第一份」，调原子的 `actual, loaded := m.LoadOrStore(k, v)`，不要手写 `Load` 后再 `Store`。
+3. **`sync.Map` 的三个短板**：没有内置精确的 `Len()`（需要遍历计数）；`Range` 期间并发修改看到的是近似快照；键值是 `any`，高频存整数结构体仍有接口装箱开销（需要强类型与极致吞吐时可看标准库内部同类思路或分片锁）。
+
+**考场口述**：
+
+「`sync.Map` 在 **Go 1.24 发生过一次底层重写**：1.24 之前靠 `read` 只读原子表和 `dirty` 加锁表做读写分离，读快但写新键攒多了会全量晋升；**1.24 起底层改成了并发哈希前缀树（HashTrieMap）**，各分支细粒度同步，写不相交键不再有中心瓶颈。选型上，如果是**读多写少、键集合较稳定、或者各协程操作不同 key 的缓存/注册表**，直接用零值可用的 `sync.Map` 加 `LoadOrStore`；但如果需要**强类型、精确 `len`、一致性的全量遍历或者在锁内做多步复合操作**，我还是选 `RWMutex + 普通 map` 或按哈希分片的锁。」
+
+**面经**：
+
+- 牛客 · Go 高频：`sync.Map` 底层（出现率约 6.49%）。https://www.nowcoder.com/discuss/789864350730162176
 
 ## context
 
 ### 15.🌟`context` 是干什么的？
 
-**一句话**：在 goroutine 之间传递取消信号、超时、截止时间和少量请求范围的值。
+**记忆锚点**：**沿整棵调用树传递「截止时间、主动取消、链路元数据（TraceID）」；用完必须 `defer cancel()`，别拿它塞业务参数**。
+
+**痛点与直觉**：
+
+一个 HTTP 请求进来到达后端，往下扇出了 5 个 RPC 调用和 3 条并发协程查询。突然客户端断开了连接，或者总超时 500ms 到了——如果没有一个统一往下传递的「全局撤退广播器」，那 8 个下游还在傻傻跑 SQL 烧 CPU。`context` 就是挂在每条调用链路头上的**统一对讲机**：上头喊一声「撤退（cancel）」或到点了，下面所有人立刻收到通知停手。
+
+**核心机制**：
 
 ```go
-ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-defer cancel()
+ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+defer cancel() // 不管是否超时，退出前必须释放计时器与父子引用！
 
-select {
-case <-ctx.Done():
-    return ctx.Err()
-case res := <-work(ctx):
-    return res
-}
+// 四大构造：Background / TODO（根）  WithCancel / WithTimeout / WithDeadline（取消）  WithValue（元数据）
 ```
 
-**展开**：
+1. **三件事之外的事别往里塞**：传递**取消信号**、传递**超时截止时间**、携带**跨层链路元数据**（TraceID、鉴权身份等只读小值）。业务必需参数（比如 `userID`、`orderNo`）必须明明白白写在函数签名参数里，不要藏进 `WithValue`。
+2. **`context` 本身完全并发安全**：同一个 `ctx` 可以放心传给十条子 goroutine 同时监听 `<-ctx.Done()`、`ctx.Err()`，读操作全无竞态。
+3. **忘记 `defer cancel()` 会引发内存泄漏**：`WithTimeout` 在没到时间之前，父 context 会一直死死拽着子节点和底层定时器，哪怕业务早已成功返回；养成写完 `WithCancel`/`WithTimeout` 下一行立刻敲 `defer cancel()` 的肌肉记忆。
 
-1. 四种创建方式：`Background`、`TODO`、`WithCancel`、`WithTimeout` / `WithDeadline`、`WithValue`。
-2. 取消是「广播」：父 context 取消，所有子 context 都取消。
-3. `cancel()` 必须调用，否则泄漏（`WithTimeout` 的定时器不会释放）。
+**考场口述**：
 
-**追问：`context` 是并发安全的吗？** 是。`Done()` 返回的 channel 可以被多个 goroutine 同时读，`Err()` 也安全。可以放心在多个 goroutine 间传递。
+「`context` 用来在 goroutine 树和跨服务调用链之间传递**取消信号、截止超时时间以及少量的请求级元数据**（比如 TraceID）。它本身是完全并发安全的，主要通过 `Background`/`TODO` 起根，再用 `WithCancel`、`WithTimeout`、`WithDeadline` 和 `WithValue` 派生子上下文。用它有两个工程纪律：第一，所有带 `cancel` 的派生调用后面**必须紧跟 `defer cancel()`**，防止父节点一直持有子节点和定时器导致内存泄漏；第二，不要把业务参数塞进 `WithValue`，否则会破坏接口签名可读性。」
 
-**追问：`context.Value` 适合放什么？** 只放「请求范围的元数据」：traceId、用户身份、语言。不要用它传业务参数或依赖，那是函数参数该做的。
+**面经**：
 
-**面经**：context 的实现、场景、是否并发安全，出现率约 3.33%，字节等。https://www.nowcoder.com/discuss/789864350730162176
+- 牛客 · Go 高频：`context` 的实现、场景、是否并发安全（约 3.33%，字节等）。https://www.nowcoder.com/discuss/789864350730162176
 
 ### 16.`context` 的取消是怎么传播的？
 
-**一句话**：父 context 维护一个子节点列表，取消时遍历通知所有子节点，子节点再递归通知自己的子节点。
+**记忆锚点**：**父节点记着一份子节点花名册 `children`；父节点一关闭自己的 `done` 通道，立刻顺着名单挨个敲门广播往下传**。
 
-**展开**：
+**痛点与直觉**：
 
-1. `WithCancel` 返回的 `cancelCtx` 里有 `children map[canceler]struct{}`。
-2. 取消时关闭 `done` channel，然后遍历 children 调用它们的 cancel。
-3. `WithValue` 不参与取消传播，只是链式查找值。
-4. `WithTimeout` 本质是 `WithCancel` + 定时器。
+`WithTimeout` 套着 `WithValue` 再套两层 `WithCancel`，形成一棵倒挂的树。父节点取消时，为什么儿子、孙子全都能瞬间一起收到 `<-ctx.Done()` 信号，而兄弟节点取消却绝不会误伤父节点？因为每个能取消的节点都向自己的上级「登记入册」；上级一旦出事，`close(done)` 后顺着花名册一路递归往下通知，反方向却没有往回传的机制。
 
-**追问：为什么 `cancel()` 要 `defer`？** 因为它会释放定时器和从父节点摘除自己。不调用会泄漏，`go vet` 会检查这一点。
+**核心机制**：
 
-**面经**：暂无已核对的公开原题。
+```
+parent (cancelCtx: children map[canceler]struct{})
+   ├── childA (cancelCtx) ──► grandchild (timerCtx)
+   └── childB (valueCtx ── 透传找最近的可取消祖先，自己不存 children)
+
+cancel() 触发：加锁 ──► close(c.done) ──► 遍历 c.children 递归 cancel ──► 清空 children + 从父摘除自己
+```
+
+1. **单向广播，父灭子全灭、子灭不连累父**：父节点取消，树下所有子孙一起收到通知；子节点单独调 `cancel()` 只会关掉它自己的分支，并把自己从父节点的 `children` 表里划掉释放内存。
+2. **`WithValue` 是单链表向上查，取消注册时穿透它找到最近的可取消祖先**：`valueCtx` 没有 `children`，构建可取消子节点时顺着 `parent` 往上找，直接挂到最近的那个 `cancelCtx` 身上；读取 `ctx.Value(k)` 也是沿着链一层层往上比对，所以尽量用私有非导出类型做 key 避免冲突。
+3. **Go 1.20 / 1.21 两个实用增强**：`WithCancelCause` 允许传进自定义的真正报错原因（通过 `context.Cause(ctx)` 取回，不再只看到干巴巴的 `context canceled`）；`AfterFunc` 能在取消时异步触发清理钩子，不用专门多起一条 goroutine 死等 `<-ctx.Done()`。
+
+**考场口述**：
+
+「`context` 的取消传播是一棵由 `cancelCtx` 构成的**单向广播树**。每个可取消的子节点在创建时都会找到最近的 `cancelCtx` 祖先，把自己注册进父节点的 `children` map 里；而 `WithValue` 只是挂在链上的键值对节点，透传取消信号。当父节点调 `cancel()` 或定时器到期时，会加锁关闭自己的 `done` channel，然后遍历 `children` 递归取消所有后代，同时清空映射表并把自己从上级摘除。这保证了**父取消必广播全部子孙，而子取消只释放自己分支、不影响父节点和兄弟**。」
 
 ### 17.怎么在 goroutine 里正确使用 context？
 
+**记忆锚点**：**占首位参数、不塞结构体、`select` 必听 `Done()`、阻塞 I/O 配超时**。
+
+**痛点与直觉**：
+
+经常看到两种假装用了 `context` 的代码：一种把 `ctx` 塞进了 `Service` 结构体字段里，并发请求一来互相覆盖超时；另一种虽把 `ctx` 传进了子协程，子协程里却在死等一个没有超时的系统调用或无 `select` 的 channel 发送——上游明明早取消了，子协程卡死照样泄漏。
+
+**核心机制**：
+
 ```go
-func worker(ctx context.Context) error {
+func worker(ctx context.Context, jobs <-chan Job) error { // 1. ctx 永远放第 1 个参数
     for {
         select {
-        case <-ctx.Done():
+        case <-ctx.Done():            // 2. 所有可能阻塞的通道操作都要配 select 听 Done
             return ctx.Err()
-        case job := <-jobs:
-            if err := handle(ctx, job); err != nil {
-                return err
-            }
+        case job, ok := <-jobs:
+            if !ok { return nil }
+            if err := callDownstream(ctx, job); err != nil { return err } // 3. 向下游透传
         }
     }
 }
 ```
 
-**一句话**：每个可能阻塞的操作都要能响应 `ctx.Done()`，并且把 ctx 传给下游调用。
+1. **两条静态规范**：`ctx` 永远是函数第一个参数、命名为 `ctx`；不要存进生命周期比单次请求更长的结构体字段，也不要往后台异步落盘任务直接透传请求的 `ctx`（否则 HTTP 刚回完包，请求 `ctx` 自动取消就把异步任务掐死了，此时要用 `context.WithoutCancel(ctx)` 剥离取消保留元数据）。
+2. **所有阻塞点必须可打断**：不管是等 channel 读还是往 channel 写，都要包在带 `case <-ctx.Done():` 的 `select` 里，否则取消信号根本叫不醒阻塞协程。
+3. **下游 I/O 一样要接 `ctx`**：数据库查询、HTTP/RPC 请求（`http.NewRequestWithContext`、Kitex/gRPC 调用）全要带 `ctx` 下去，让整条链路到点一起收手。
 
-**展开**：
+**考场口述**：
 
-1. ctx 作为第一个参数，命名为 `ctx`。
-2. 不要存进 struct，要显式传递。
-3. 下游调用要带上 ctx，让取消能穿透。
-4. 阻塞的 I/O 要设超时，否则取消也救不了。
-
-**追问：goroutine 泄漏和 context 有什么关系？** 大部分泄漏是「goroutine 阻塞在 channel 或 I/O 上，没有取消路径」。加 ctx 就有了退出通道。
-
-**面经**：暂无已核对的公开原题。
+「在 goroutine 里用好 `context` 我守四条规矩：第一，**`ctx` 永远作为函数第一个参数传入**，不塞进共享结构体；第二，协程内**所有可能阻塞的 channel 收发都要包在带 `<-ctx.Done()` 的 `select` 里**，给协程留出退出路径防止泄漏；第三，所有下游数据库、HTTP/RPC 调用都要把 `ctx` 透传下去，让取消能穿透整条链路；第四，如果是请求结束后还需要继续跑的后台异步任务，不能直接传原请求 `ctx`，要用 `context.WithoutCancel` 剥离取消信号再传。」
 
 ## 并发模式
 
 ### 18.🌟worker pool 怎么写？
 
+**记忆锚点**：**一个任务通道 + 固定数量 worker 协程池 + `WaitGroup` 兜底收尾 + `ctx` 紧急刹车**。
+
+**痛点与直觉**：
+
+面对 10 万条待处理消息，每条直接 `go process(job)` 一把起 10 万条协程，瞬间就能把下游数据库连接池和内存打穿。worker pool（工作池）就像**银行只开 8 个固定窗口**：不管门外排了多少客户（往 `jobs` channel 塞任务），真正同时进柜台办业务的永远只有 8 个窗口（`workers` 个常驻协程），把并发度死死钉在可控水位内。
+
+**核心机制**：
+
 ```go
 func pool(ctx context.Context, jobs <-chan Job, workers int) {
     var wg sync.WaitGroup
     for i := 0; i < workers; i++ {
-        wg.Add(1)
-        go func() {
-            defer wg.Done()
+        wg.Go(func() { // Go 1.25+；老版本用 wg.Add(1) + go func(){ defer wg.Done() ... }()
             for {
                 select {
                 case <-ctx.Done():
                     return
                 case j, ok := <-jobs:
-                    if !ok {
-                        return
-                    }
-                    process(j)
+                    if !ok { return }
+                    process(ctx, j)
                 }
             }
-        }()
+        })
     }
     wg.Wait()
 }
 ```
 
-**一句话**：固定数量 goroutine 从同一个 channel 取任务，控制并发度。
+1. **并发数怎么定**：纯 CPU 计算任务设成 `runtime.GOMAXPROCS(0)`（再多只是白切上下文）；网络/DB 等 I/O 密集型按「下游能扛多少连接 / 目标 QPS × 单次延迟」估算，别无限放大。
+2. **两条退出路线缺一不可**：正常跑完靠发送方 `close(jobs)`（`ok == false` 退出）；异常超时或服务关闭靠 `ctx.Done()` 提前刹车（注意同时还要防止上游往 `jobs` 塞任务时卡死，发送端同样要 `select` 听 `ctx.Done()`）。
+3. **动态扩容池 vs 简单固定池**：大多数业务场景 20 行标准固定池加带缓冲 `jobs` 就够用；只在像 Netpoll 这种连接数万级、闲置要缩容的底层框架里，才用 `ants` / `gopool` 这类带定时回收的进阶协程池。
 
-**展开**：
+**考场口述**：
 
-1. worker 数量按任务类型定：CPU 密集用 `GOMAXPROCS`，I/O 密集可以更多。
-2. 用 `ctx` 做整体取消，用 `close(jobs)` 表示没有新任务。
-3. 结果的收集用另一个 channel 或者 `sync.WaitGroup` + 共享切片（要加锁）。
-
-**追问：为什么不直接每个任务一个 goroutine？** 任务量大时会创建百万 goroutine，内存和调度压力大。而且无法控制对下游的并发压力（比如数据库连接数）。
-
-**面经**：暂无已核对的公开原题。
+「worker pool 是用**一个任务 channel 配合固定数量常驻 goroutine** 来限制最大并发度，防止瞬间百万协程把内存和下游数据库打垮。写法上启动 `workers` 个消费协程，内部通过 `select` 同时监听 `<-ctx.Done()` 取消信号和 `<-jobs` 取任务；正常结束时由生产方 `close(jobs)` 触发消费完退出，最后外层 `WaitGroup.Wait()` 等待全部工人收工。如果是 CPU 密集任务，池大小设成核数左右；I/O 密集任务则按压测和下游承载上限来定。」
 
 ### 19.`errgroup` 和 `WaitGroup` 有什么区别？
 
+**记忆锚点**：**`WaitGroup` 只数人头不管死活；`errgroup` 既能把第一个报错捞出来，还能一人翻车全队立刻熔断取消（外加 `SetLimit` 限并发）**。
+
+**痛点与直觉**：
+
+聚合接口需要同时并发查「用户信息、订单列表、优惠券」三个下游 RPC。如果用原生 `WaitGroup`，你得自己再加一把锁或通道去收集三个返回值里的错误；更糟的是如果订单服务 10ms 就返回错误失败了，另外两个慢接口还在傻等 2 秒才结束。`golang.org/x/sync/errgroup` 是把「计数等待 + 返回首个 `error` + 联锁取消 `ctx` + 并发上限控制」拧成一块的标准武器。
+
+**核心机制**：
+
 ```go
-g, ctx := errgroup.WithContext(context.Background())
+g, ctx := errgroup.WithContext(parentCtx)
+g.SetLimit(8) // 可选：直接限制最多同时跑 8 个协程！
 for _, url := range urls {
-    url := url
-    g.Go(func() error {
-        return fetch(ctx, url)
-    })
+    g.Go(func() error { return fetch(ctx, url) })
 }
-if err := g.Wait(); err != nil {
-    return err
-}
+if err := g.Wait(); err != nil { return err } // 任一返回非 nil error ──► 立刻取消 ctx
 ```
 
-**一句话**：`errgroup` 在 `WaitGroup` 之上加了「错误传播」和「任一失败即取消其他」。
+1. **三项直接胜过 `WaitGroup` 的能力**：自动捕获并由 `Wait()` 返回第一个非 nil 的 `error`；一旦任一任务出错立刻关闭派生出的 `ctx`，通知队友停手止损；自带 `g.SetLimit(n)`，很多场景一行替代手写信号量或 worker pool。
+2. **`Wait()` 依然会等所有已起协程退出**：千万别误以为一个任务出错 `g.Wait()` 就会立刻抛弃队友先返回——它只是立刻取消了 `ctx`，真正返回前仍会等所有正在跑的 `g.Go` 回调全部结束，前提是你回调里听从了 `ctx.Done()`。
+3. **两个使用边界**：默认只返回**第一个**错误（想要全部错误自己用通道或切片聚合 `errors.Join`）；注意它本身不捕获子协程里的 `panic`，业务协程里该 `recover` 还得包一层。
 
-**展开**：
+**考场口述**：
 
-1. `g.Go` 返回的错误会被收集，`Wait` 返回第一个非 nil 错误。
-2. `WithContext` 返回的 ctx 在任一任务失败或被取消时关闭。
-3. `SetLimit(n)` 限制并发数（`x/sync` 版本）。
-4. 需要收集所有错误用 `errors.Join` 或在闭包里自己聚合。
-
-**追问：`errgroup` 能替代 worker pool 吗？** 加 `SetLimit` 后可以，而且更简洁。但它没有「任务队列」的概念，适合「一批已知任务并发执行」。
-
-**面经**：暂无已核对的公开原题。
+「`errgroup`（`x/sync/errgroup`）可以看作是增强版的 `WaitGroup`，在等待所有协程结束的基础上多了三项工程能力：第一是**错误收集**，`Wait()` 会返回最先出现的非 nil 错误；第二是**失败联动取消**，用 `errgroup.WithContext` 后，只要有任意一个子任务报错，派生出来的 `ctx` 会立刻取消，通知其他并发任务提前退出止损；第三是可以通过 **`SetLimit(n)` 限制并发数**，省掉手写信号量。不过它默认只保留第一个错误，且一样会等所有已启动的协程真正返回。」
 
 ### 20.`singleflight` 解决什么问题？
+
+**记忆锚点**：**同一时刻一万个请求查同一个热点 key，只放第一位去查库，其余 9999 个原地搭顺风车共享结果（专防缓存击穿）**。
+
+**痛点与直觉**：
+
+大促期间一条爆款商品缓存刚好到期，同一毫秒内涌入 5000 个查询请求，全部发现 Redis 未命中，接着 5000 条 SQL 同时轰进 MySQL 直接把库打死——这就是**缓存击穿**。`golang.org/x/sync/singleflight` 就像**团购拼单**：只要这 5000 人问的是同一个商品 ID（同一个 `key`），只派第 1 个人下楼买货，剩下 4999 人在门厅坐等，货物一到整批人拿同一份复制品同时回家。
+
+**核心机制**：
 
 ```go
 var g singleflight.Group
 
-func GetUser(id string) (*User, error) {
-    v, err, _ := g.Do(id, func() (any, error) {
-        return fetchUser(id)
-    })
-    return v.(*User), err
-}
+// 同一 key 并发进入 g.Do，fn 仅运行 1 次，全部等待者拿到相同的 v 和 err
+v, err, shared := g.Do(key, func() (any, error) {
+    return loadFromDB(key)
+})
 ```
 
-**一句话**：同一个 key 的并发请求只执行一次，其余等待并共享结果。用于缓存击穿。
+1. **进程内请求合并（Coalescing）**：内部靠一把锁加一个 `map[string]*call` 记着正在进行的查询，第一个人把 `WaitGroup` 计数加 1 后执行 `fn`，后面来的人发现 `key` 已在表里就直接 `c.wg.Wait()` 等结果。
+2. **三个最容易踩的生产坑**：① **一损俱损**——如果那唯一一次查库因为超时报错，所有 5000 个搭顺风车的请求会收到同一个错误；② **一人卡死全队卡死**——如果首个请求传入的 `ctx` 被客户端提前取消，全队一起挂，要用 `DoChan` + `select` 超时兜底并适时调用 `g.Forget(key)`；③ **共享返回指针不要原地修改**——多个协程拿到同一份 `*User` 指针，只读安全，一旦各自修改字段立刻数据竞争。
+3. **只是单机防击穿**：100 台服务器集群同时失效，每台机器各打一次库共 100 次，通常足够扛住；若真连 100 次都扛不住，仍需热点 key 永不过期或分布式互斥锁。
 
-**展开**：
+**考场口述**：
 
-1. 典型场景：热点 key 缓存失效，大量请求同时打数据库。
-2. `Do` 返回的 `shared` 表示结果是否被多个调用共享。
-3. 注意：如果第一次调用失败，所有等待者都拿到同一个错误。
-
-**追问：`singleflight` 和缓存锁有什么区别？** `singleflight` 是「进程内合并」，不需要分布式锁，但有单机限制。多实例部署时各实例还是会各打一次，要配合分布式锁或缓存预热。
-
-**面经**：暂无已核对的公开原题。
+「`singleflight` 解决的是高并发下**同一个 key 重复回源查询造成的缓存击穿问题**。通过 `g.Do(key, fn)`，并发涌入的成千上万个相同 key 请求只会在进程内放行第一个去真正执行查库或 RPC，其余请求全部阻塞在内部的 `WaitGroup` 上等待并共享同一份结果返回。用它要注意三个坑：**它是进程级合并**，多实例集群仍会每台打一次；**所有等待者会共享同一个错误或超时阻塞**，必要时要用 `DoChan` 配超时和 `Forget(key)` 及时释放；以及**不要原地修改共享返回的指针**。」
 
 ### 21.怎么实现「扇出扇入」？
 
-```go
-func fanOutIn(ctx context.Context, in <-chan int, n int) <-chan int {
-    outs := make([]<-chan int, n)
-    for i := range outs {
-        outs[i] = worker(ctx, in)
-    }
-    return merge(ctx, outs...)
-}
+**记忆锚点**：**扇出是「多个工人共抢一条任务管道」（天然负载均衡）；扇入是「多条结果通道合进一条总管道，等全员收工再单独关总闸」**。
+
+**痛点与直觉**：
+
+流水线上有一批耗时的视频转码任务，单条协程顺序处理慢如蜗牛。把一条任务源分发给 8 个工人协程并发干（**扇出 Fan-out**），再把 8 个工人各自吐出来的结果通道汇流成同一条总输出流给下游消费（**扇入 Fan-in**）——唯一最容易写错的是**谁来关闭总输出流、什么时候关**。
+
+**核心机制**：
+
+```
+        ┌──► Worker 1 ──► out1 ──┐
+in ─────┼──► Worker 2 ──► out2 ──┼──► merge(outs...) ──► out（单 Goroutine Wait 后 close(out)）
+        └──► Worker N ──► outN ──┘
+  [扇出：多协程读同一 in]           [扇入：多流汇聚一条 out]
 ```
 
-**一句话**：多个 goroutine 从同一个 channel 读（扇出），结果汇到一个 channel（扇入）。
+1. **扇出天然负载均衡**：N 条 worker 共同从同一个 `in` channel 读任务，谁先干完谁立刻去抢下一个任务，不用手写取模分发逻辑。
+2. **扇入合并必须「等全员结束再异步 `close(out)`」**：给每路输入起一个转发协程读完再 `wg.Done()`，**再额外起一条协程在 `wg.Wait()` 之后 `close(out)`**——绝对不能让某个 worker 自己去关 `out`（多写必 panic），也不能在返回 `out` 前同步 `wg.Wait()`（否则还没开始读就已经死锁）。
+3. **每条发送都要包 `select { case <-ctx.Done(): return }`**：万一下游消费端提前报错退出不读 `out` 了，如果扇入转发只写了裸的 `out <- v`，所有转发协程会永远堵死在发送上泄漏。
 
-**展开**：
+**考场口述**：
 
-1. 扇出：多个 worker 读同一个 channel，天然负载均衡。
-2. 扇入：用 `sync.WaitGroup` + 一个输出 channel，每个 worker 完成后关闭自己的源。
-3. 关闭输出要在所有 worker 完成后，用单独的 goroutine 做。
-
-**追问：怎么保证输出 channel 正确关闭？**
-
-```go
-func merge(ctx context.Context, cs ...<-chan int) <-chan int {
-    out := make(chan int)
-    var wg sync.WaitGroup
-    wg.Add(len(cs))
-    for _, c := range cs {
-        go func(c <-chan int) {
-            defer wg.Done()
-            for v := range c {
-                select {
-                case out <- v:
-                case <-ctx.Done():
-                    return
-                }
-            }
-        }(c)
-    }
-    go func() { wg.Wait(); close(out) }()
-    return out
-}
-```
-
-**面经**：暂无已核对的公开原题。
+「扇出扇入是 Go 最典型的并发流水线模式。**扇出**是启动多个 worker goroutine 同时从同一个输入 channel 抢任务，天然做到谁快谁多干的负载均衡；**扇入**则是 `merge` 函数把多个 worker 的输出 channel 汇总到同一条输出 channel。这里最关键的是关闭与防泄漏处理：我们为每个输入通道开一个转发协程，用 `WaitGroup` 计数，然后**单独起一条后台协程在 `wg.Wait()` 之后再 `close(out)`**，绝不能由单个 worker 直接关；同时转发写入时必须用 `select` 监听 `ctx.Done()`，防止下游提前退出导致整条流阻塞泄漏。」
 
 ## 面经汇总索引
 
-| 公司 / 轮次 | 原题 | 对应题号 |
+| 公司 / 轮次 | 原题 | 对应节 |
 | --- | --- | --- |
 | 字节 · 秋招一面 | channel 是否并发安全、和 `Mutex` 的差别 | 5、8 |
-| 字节 · 搜索后端二面 | 对已关闭的 channel 读写 | 2 |
+| 字节 · 搜索后端二面 | 对已关闭的 channel 读写分别会怎样 | 2 |
 | 腾讯 · 校招一面 | 有缓冲和无缓冲 channel 的区别 | 1 |
-| 牛客 · Go 高频 | channel panic、`sync.Map` 底层、context | 4、14、15 |
+| 牛客 · Go 高频 | channel 底层和 panic、`sync.Map` 底层、context 实现与并发安全 | 1、4、14、15 |
 
 来源：牛客 Go 高频 https://www.nowcoder.com/discuss/789864350730162176 ；关键词统计 https://www.nowcoder.com/discuss/752654728466534400 ；字节秋招一面 https://www.nowcoder.com/feed/main/detail/71e75505e34f43689ce98e20f78f3ed8 ；字节搜索后端二面 https://www.nowcoder.com/discuss/668776138512052224 ；腾讯校招一面 https://juejin.cn/post/7434352545870184485
 
+## 依据
+
+- Go 1.24 发布说明（`sync.Map` 改为并发 `HashTrieMap`）：https://go.dev/doc/go1.24
+- Go 1.25 发布说明（新增 `sync.WaitGroup.Go`）：https://go.dev/doc/go1.25
+
 ## 这一篇没写的东西
 
-- **GMP 调度器结构**：运行时篇。
-- **GC 和内存管理**：运行时篇。
-- **`sync.Cond`、`sync.Map` 的完整 API**：面试很少深问，用到查文档。
-- **分布式锁、分布式协调**：分布式系统篇，不属于语言层。
+- **GMP 调度器结构、抢占与栈增长**：Go 运行时篇。
+- **GC 三色标记与逃逸分析**：Go 运行时篇。
+- **Netpoll 协程池 `gopool` 与微服务治理实战**：Go 框架与字节栈篇。
+- **分布式锁、分布式协调**：分布式系统范畴，不属于 Go 单机并发原语。
