@@ -8,9 +8,9 @@
  *   ### 1.🌟小节标题
  *
  * 认知四步标记（按行分段）：
- *   **记忆锚点**：／**一句话**：  → 顶部记忆钩子卡 (.oneline)
- *   **痛点与直觉**：／**背景**：  → 痛点推导与生活类比 (.callout--bg)
- *   **核心机制**：／**三点组块**： → 视觉图解 + 3±1 组块 (.callout--why)
+ *   **记忆锚点**：／**一句话**：  → 顶部记忆钩子 (.oneline)
+ *   **痛点与直觉**：／**背景**：  → 痛点推导与生活类比 (.phase--bg)
+ *   **核心机制**：／**三点组块**： → 视觉图解 + 3±1 组块 (.phase--why)
  *   **考场口述**：               → 30s 第一人称口述串词 (.recite-box)
  *   **面经**：                   → 真实公司原题出处 (.src)
  */
@@ -36,6 +36,20 @@ const esc = (s) =>
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+
+const plainTitle = (s) => String(s || '').replace(/`/g, '').trim();
+
+function renderInlineTitle(s) {
+  return String(s || '')
+    .split(/(`[^`]+`)/g)
+    .map((part) => {
+      if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+        return `<code>${esc(part.slice(1, -1))}</code>`;
+      }
+      return esc(part);
+    })
+    .join('');
+}
 
 const slugify = (s) =>
   s
@@ -143,7 +157,7 @@ function renderSegment(seg) {
   }
 
   if (seg.label === '考场口述' || /口述/.test(seg.label)) {
-    return `<div class="recite-box"><div class="recite-head"><span class="recite-badge">30s 考场口述</span><span class="recite-tip">先定性 · 拆三点 · 亮底牌</span></div><div class="recite-body">${marked.parse(md)}</div></div>`;
+    return `<div class="recite-box"><div class="recite-head"><span class="recite-badge">30s 考场口述</span></div><div class="recite-body">${marked.parse(md)}</div></div>`;
   }
 
   if (seg.label === '面经') {
@@ -152,7 +166,7 @@ function renderSegment(seg) {
   }
 
   const kind = CALLOUTS[seg.label] || 'detail';
-  return `<div class="callout callout--${kind}"><span class="callout-l">${esc(seg.label)}</span><div class="callout-b">${marked.parse(md)}</div></div>`;
+  return `<div class="phase phase--${kind}"><div class="phase-l">${esc(seg.label)}</div><div class="phase-b">${marked.parse(md)}</div></div>`;
 }
 
 function renderBody(md) {
@@ -179,10 +193,12 @@ function renderBody(md) {
   return segments.map(renderSegment).join('\n');
 }
 
-function renderSection(item, ci, si) {
-  const badge = item.no ? `<span class="q-no">${esc(item.no)}</span>` : '';
-  return `<section class="sec" id="${item.id}" data-chapter="${ci}" data-sec="${si}" data-title="${esc(item.title)}">
-  <h3 class="sec-h">${badge}<span class="sec-t">${item.star ? '<em>★</em>' : ''}${esc(item.title)}</span><a class="sec-anchor" href="#${item.id}" aria-label="锚点">#</a></h3>
+function renderSection(item, ci, si, chTitle = '') {
+  const no = item.no ? `<span class="q-no">${esc(item.no)}.</span>` : '';
+  const star = item.star ? '<em class="q-star" title="高频考点">★</em>' : '';
+  return `<section class="sec" id="${item.id}" data-chapter="${ci}" data-sec="${si}" data-no="${esc(item.no || '')}" data-ch-title="${esc(plainTitle(chTitle))}" data-title="${esc(plainTitle(item.title))}">
+  <h3 class="sec-h">${no}${star}<span class="sec-t">${renderInlineTitle(item.title)}</span><button class="sec-note-btn" type="button" title="给本节添加批注并提 Issue" aria-label="批注本节">✎ 批注</button><a class="sec-anchor" href="#${item.id}" aria-label="锚点">#</a></h3>
+  <div class="sec-anno-strip" hidden></div>
   <div class="sec-body">${renderBody(item.lines.join('\n'))}</div>
 </section>`;
 }
@@ -191,24 +207,27 @@ function renderChapter(ch, ci) {
   const secs = ch.sections.filter((x) => x.title);
   return `<section class="chapter" id="${ch.id}" data-chapter="${ci}">
   <header class="ch-h">
-    <div class="ch-line"></div>
-    <span class="ch-idx">第 ${String(ci + 1).padStart(2, '0')} 章</span>
-    <h2>${esc(ch.title)}</h2>
+    <span class="ch-idx">${String(ci + 1).padStart(2, '0')}</span>
+    <h2>${renderInlineTitle(ch.title)}</h2>
     <span class="ch-count">${secs.length} 节</span>
   </header>
   ${ch.pre.length ? `<div class="ch-pre">${renderBody(ch.pre.join('\n'))}</div>` : ''}
-  ${secs.map((x, si) => renderSection(x, ci, si)).join('\n')}
+  ${secs.map((x, si) => renderSection(x, ci, si, ch.title)).join('\n')}
 </section>`;
 }
 
 function renderAppendix(chs) {
   if (!chs.length) return '';
   return `<section class="appendix">
-  ${chs.map((ch) => `<div class="appx-block" id="${ch.id}">
+  ${chs
+    .map(
+      (ch) => `<div class="appx-block" id="${ch.id}">
     <h2 class="appx-h">${esc(ch.title)}</h2>
     ${ch.pre.length ? renderBody(ch.pre.join('\n')) : ''}
-    ${ch.sections.filter((x) => x.title).map((x, i) => renderSection(x, 99, i)).join('')}
-  </div>`).join('\n')}
+    ${ch.sections.filter((x) => x.title).map((x, i) => renderSection(x, 99, i, ch.title)).join('')}
+  </div>`
+    )
+    .join('\n')}
 </section>`;
 }
 
@@ -223,9 +242,107 @@ function statsOf(chapters) {
   return { chapters: chapters.length, sections: secs.length, stars: secs.filter((x) => x.star).length, cited };
 }
 
-/* ---------------------------------------------------------------- 模板 */
+/* ---------------------------------------------------------------- 公共壳与批注组件 */
 
-function shell({ title, body, bodyClass = '', depth = 0 }) {
+const repoSlug = SITE.repo.replace('https://github.com/', '');
+
+function annotationWidgets(isDoc) {
+  return `
+<div class="anno-fab" id="anno-fab" hidden>
+  <button type="button" class="anno-fab-btn" id="anno-fab-btn">✎ 添加批注 · 提 Issue</button>
+  <button type="button" class="anno-fab-close" id="anno-fab-close" aria-label="取消">✕</button>
+</div>
+
+<div class="modal-backdrop" id="gh-login-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="gh-login-title">
+    <div class="modal-head">
+      <h3 id="gh-login-title">连接 GitHub 提交批注</h3>
+      <button type="button" class="modal-x" data-close-modal="gh-login-modal" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body" id="gh-login-body">
+      <div id="gh-logged-in-view" hidden>
+        <div class="gh-user-card">
+          <img id="gh-user-avatar" src="" alt="" width="36" height="36">
+          <div>
+            <div class="gh-user-name" id="gh-user-name"></div>
+            <div class="gh-user-sub">已连接仓库 ${esc(repoSlug)}，划选或长按正文可直接建 Issue</div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn--ghost" id="gh-sync-btn">同步本篇 Issues</button>
+          <button type="button" class="btn btn--danger" id="gh-logout-btn">退出登录</button>
+        </div>
+      </div>
+      <div id="gh-logged-out-view">
+        <p class="modal-desc">纯静态站点通过浏览器直连 GitHub Issues API 创建与回显批注，Token 只保存在你的浏览器 <code>localStorage</code>，不会上传到任何第三方服务器。</p>
+        <ol class="modal-steps">
+          <li>打开 <a href="https://github.com/settings/personal-access-tokens/new?name=interview-notes-review&description=Create+review+issues+for+interview-notes&expires_in=90" target="_blank" rel="noopener">GitHub Token 创建页 ↗</a></li>
+          <li>Repository access 选 <strong>Only select repositories</strong> → <code>${esc(repoSlug)}</code></li>
+          <li>Repository permissions 展开 <strong>Issues</strong>，设为 <strong>Read and write</strong> 后生成并粘贴到下方：</li>
+        </ol>
+        <label class="field-label" for="gh-token-input">GitHub Token (Fine-grained PAT 或 Classic Token)</label>
+        <input type="password" class="field-input" id="gh-token-input" placeholder="github_pat_... 或 ghp_..." autocomplete="off">
+        <div class="modal-msg" id="gh-login-msg"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn--ghost" data-close-modal="gh-login-modal">不登录（提交时跳 GitHub 新建页）</button>
+          <button type="button" class="btn btn--primary" id="gh-login-submit">验证并登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+${
+  isDoc
+    ? `<div class="modal-backdrop" id="anno-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="anno-modal-title">
+    <div class="modal-head">
+      <h3 id="anno-modal-title">提交文章批注</h3>
+      <button type="button" class="modal-x" data-close-modal="anno-modal" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="anno-loc" id="anno-loc"></div>
+      <label class="field-label" for="anno-quote">原文摘录（可微调）</label>
+      <textarea class="field-textarea field-textarea--sm" id="anno-quote" rows="3" placeholder="选中或长按一段文字..."></textarea>
+      <div class="field-label">问题类型</div>
+      <div class="anno-tags" id="anno-tags">
+        <button type="button" class="tag-chip on" data-tag="表达太绕">表达太绕</button>
+        <button type="button" class="tag-chip" data-tag="有错或过时">有错或过时</button>
+        <button type="button" class="tag-chip" data-tag="缺图解">缺图解</button>
+        <button type="button" class="tag-chip" data-tag="缺真题">缺真题</button>
+        <button type="button" class="tag-chip" data-tag="补充拓展">补充拓展</button>
+      </div>
+      <label class="field-label" for="anno-note">备注说明</label>
+      <textarea class="field-textarea" id="anno-note" rows="4" placeholder="写下这里哪里没讲清、怎么改更好（Ctrl/Cmd + Enter 提交）..."></textarea>
+      <div class="modal-msg" id="anno-msg"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn--ghost" id="anno-auth-switch">配置 GitHub 登录</button>
+        <button type="button" class="btn btn--primary" id="anno-submit-btn">提交到 GitHub Issue</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<aside class="anno-drawer" id="anno-drawer" hidden>
+  <div class="anno-drawer-head">
+    <div>
+      <strong>本篇批注</strong>
+      <span id="anno-drawer-sub">来自仓库 Issues</span>
+    </div>
+    <div class="anno-drawer-ops">
+      <button type="button" class="icon-btn" id="anno-refresh-btn" title="从 GitHub 刷新">↻</button>
+      <button type="button" class="icon-btn" id="anno-drawer-close" aria-label="关闭">✕</button>
+    </div>
+  </div>
+  <div class="anno-drawer-tip">划选或长按任意一段正文，即可标记问题并同步为 GitHub Issue。</div>
+  <div class="anno-drawer-list" id="anno-drawer-list"></div>
+</aside>`
+    : ''
+}
+<div class="toast" id="anno-toast" hidden></div>`;
+}
+
+function shell({ title, body, bodyClass = '', depth = 0, dataAttrs = '', isDoc = false }) {
   const up = '../'.repeat(depth);
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -236,26 +353,32 @@ function shell({ title, body, bodyClass = '', depth = 0 }) {
 <meta name="description" content="${esc(SITE.description)}">
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(SITE.description)}">
-<meta name="theme-color" content="#F5F0E6">
+<meta name="theme-color" content="#FFFFFF">
 <link rel="stylesheet" href="${up}assets/style.css">
 </head>
-<body class="${bodyClass}">
+<body class="${bodyClass}" data-repo="${esc(repoSlug)}" data-base="${esc(SITE.base)}" ${dataAttrs}>
 ${body}
+${annotationWidgets(isDoc)}
 <script src="${up}assets/site.js" defer></script>
 </body>
 </html>`;
 }
 
-function masthead(depth = 0) {
+function masthead(depth = 0, isDoc = false) {
   const up = '../'.repeat(depth);
   const home = depth === 0 ? './' : up;
   return `<header class="masthead">
   <div class="mast-inner">
-    <a href="${home}" class="brand"><h1>${SITE.title}</h1><span class="brand-sub">${SITE.subtitle}</span></a>
+    <a href="${home}" class="brand"><h1>${SITE.title}</h1></a>
     <nav class="mast-nav">
       ${GROUPS.map((g) => `<a href="${home}#g-${encodeURIComponent(g)}">${g}</a>`).join('')}
-      <a href="${SITE.repo}" target="_blank" rel="noopener" class="nav-gh">GitHub</a>
     </nav>
+    <div class="mast-actions">
+      ${isDoc ? '<button class="mast-btn" id="anno-drawer-btn" type="button">批注 <span class="anno-count" id="anno-count">0</span></button>' : ''}
+      <button class="mast-btn mast-btn--auth" id="gh-auth-btn" type="button">登录批注</button>
+      <a href="${SITE.repo}/issues" target="_blank" rel="noopener" class="mast-link">Issues</a>
+      <a href="${SITE.repo}" target="_blank" rel="noopener" class="mast-link">GitHub</a>
+    </div>
   </div>
 </header>`;
 }
@@ -263,24 +386,26 @@ function masthead(depth = 0) {
 function footer(doneCount, totalSec) {
   return `<footer class="site-foot">
   <div class="foot-inner">
-    <div class="foot-col">
-      <div class="foot-mark">${SITE.title}</div>
-      <p>开源面试笔记。${doneCount} / ${MODULES.length} 篇完稿，共 ${totalSec} 节。</p>
-    </div>
-    <div class="foot-col">
-      <div class="foot-h">记忆四步法</div>
-      <p>记忆锚点 · 痛点与直觉 · 视觉图解与三点组块 · 30s 考场口述。</p>
-    </div>
-    <div class="foot-col">
-      <div class="foot-h">来源</div>
-      <p>答案以官方文档为准。<br>面经只留公司、轮次、原题、链接。<br>不搬他人答案正文。</p>
-    </div>
-    <div class="foot-col">
-      <div class="foot-h">License</div>
-      <p>${SITE.license}<br><a href="${SITE.repo}" target="_blank" rel="noopener">${SITE.repo.replace('https://', '')}</a></p>
-    </div>
+    <span><strong>${SITE.title}</strong> · ${doneCount}/${MODULES.length} 篇已按四步法完稿${totalSec ? ` · 共 ${totalSec} 节` : ''}</span>
+    <span><a href="${SITE.repo}" target="_blank" rel="noopener">${SITE.repo.replace('https://', '')}</a> · ${SITE.license}</span>
   </div>
 </footer>`;
+}
+
+function buildSideNav(activeSlug = '') {
+  return GROUPS.map(
+    (g) => `<div class="side-group" id="g-${encodeURIComponent(g)}">${g}</div>
+    ${MODULES.filter((m) => m.group === g)
+      .map((m) => {
+        const prefix = activeSlug ? '../' : './';
+        const on = m.slug === activeSlug ? ' on' : '';
+        return `<a href="${prefix}${m.slug}/" class="side-link${on}">
+        <span>${esc(m.title)}</span>
+        ${m.status === 'done' ? '<em class="side-done">完稿</em>' : ''}
+      </a>`;
+      })
+      .join('')}`
+  ).join('');
 }
 
 /* ---------------------------------------------------------------- 首页 */
@@ -290,78 +415,62 @@ function buildIndex(docs) {
   const totalSec = docs.reduce((a, d) => a + d.stats.sections, 0);
   const totalCite = docs.reduce((a, d) => a + d.stats.cited, 0);
 
-  const rows = GROUPS.map((g) =>
-    MODULES.filter((m) => m.group === g)
+  const groupCards = GROUPS.map((g) => {
+    const items = MODULES.filter((m) => m.group === g)
       .map((m) => {
         const d = docs.find((x) => x.mod.slug === m.slug);
-        const s = d?.stats || { chapters: 0, sections: 0, cited: 0 };
+        const s = d?.stats || { chapters: 0, sections: 0, stars: 0, cited: 0 };
         const idx = String(MODULES.indexOf(m) + 1).padStart(2, '0');
         return `<tr data-group="${g}" data-status="${m.status}">
-        <td class="c-num">${idx}</td>
-        <td class="c-name"><a href="./${m.slug}/"><span class="n">${esc(m.title)}</span><small>${esc(m.counterpart)}</small></a></td>
-        <td class="c-sec">${s.chapters || '—'}</td>
-        <td class="c-q">${s.sections || '—'}</td>
-        <td class="c-cite">${s.cited || '—'}</td>
-        <td class="c-status"><span class="st st--${m.status}">${m.status === 'done' ? '完稿' : '大纲'}</span></td>
-        <td class="c-go">→</td>
-      </tr>`;
+          <td class="c-num">${idx}</td>
+          <td class="c-name"><a href="./${m.slug}/"><span class="n">${esc(m.title)}</span><small>${esc(m.counterpart)}</small></a></td>
+          <td class="c-sec">${s.chapters || '—'}</td>
+          <td class="c-q">${s.sections || '—'}</td>
+          <td class="c-cite">${s.cited || '—'}</td>
+          <td class="c-status"><span class="st st--${m.status}">${m.status === 'done' ? '完稿' : '待重写'}</span></td>
+          <td class="c-go"><a href="./${m.slug}/" aria-label="进入 ${esc(m.title)}">→</a></td>
+        </tr>`;
       })
-      .join('')
-  ).join('');
+      .join('');
+    return items;
+  }).join('');
 
-  const body = `${masthead(0)}
-<main>
-  <section class="lead">
-    <div class="lead-main">
-      <div class="kicker">本期要目 · 认知记忆版</div>
-      <h2>把「面试会问什么」写成<em>顺着直觉看懂、上场张口能背</em>的东西。</h2>
-      <p class="drop">市面上讲 Java 的八股文已经足够多，前端、Node、Go 和 PostgreSQL 这一侧却散落在面经帖、博客和口口相传里。这本册子按认知心理学的记忆规律编排：每一节先给一句带画面感的记忆锚点，再从痛点与生活类比切入，配一张空间结构图和 3 个核心组块，最后落到 30 秒第一人称考场口述串词。</p>
-      <p>看懂靠「痛点推导 + 空间图解」，背诵靠「三点组块 + 考场口述」。公司原题挂在节下，只留<strong>公司、轮次、原题一句、链接</strong>；关键结论标注官方文档出处。</p>
-      <p>网上大量答案已经过时。<strong>Go 1.24 的 map 不再是分桶加溢出桶，TypeScript 7 的编译器已经是 Go 写的原生端口</strong>——这类版本分界在正文里逐条标出。</p>
-    </div>
-    <aside class="lead-side">
-      <div class="side-h">大脑记忆四步法</div>
-      <ol class="rules">
-        <li><b>锚点</b>6–12 字画面口诀，一秒唤醒整题骨架</li>
-        <li><b>痛点</b>不这么设计会死在哪，挂钩生活直觉</li>
-        <li><b>组块</b>空间结构图 + 3 个核心记忆点，不超载</li>
-        <li><b>口述</b>30 秒第一人称考场串词，先定性再拆解</li>
-      </ol>
-      <div class="side-stats">
-        <div><b>${MODULES.length}</b><span>篇</span></div>
-        <div><b>${done.length}</b><span>完稿</span></div>
-        <div><b>${totalSec}</b><span>节</span></div>
-        <div><b>${totalCite}</b><span>带原题</span></div>
+  const body = `${masthead(0, false)}
+<div class="home-shell">
+  <aside class="doc-side"><div class="doc-side-inner">${buildSideNav('')}</div></aside>
+  <main class="home-main">
+    <section class="home-hero">
+      <div class="hero-copy">
+        <h2>前端、Node、Go 与数据库面试手册</h2>
+        <p>每节固定四步：<strong>记忆锚点</strong>（一句口诀）→ <strong>痛点与直觉</strong>（为什么这么设计）→ <strong>核心机制</strong>（空间图 + 3 个组块）→ <strong>30s 考场口述</strong>。支持登录后划选/长按正文直接提交 GitHub Issue 批注。</p>
       </div>
-    </aside>
-  </section>
-
-  <section class="catalog">
-    <div class="sec-head"><h2>目录</h2><div class="fill"></div><span class="cnt">${MODULES.length} 篇 / ${done.length} 篇完稿</span></div>
-    <div class="filters" role="group" aria-label="筛选">
-      <button class="on" data-filter="all">全部 ${MODULES.length}</button>
-      ${GROUPS.map((g) => `<button data-filter="${g}">${g} ${MODULES.filter((m) => m.group === g).length}</button>`).join('')}
-      <button data-filter="done">已完稿 ${done.length}</button>
-    </div>
-    <table class="tbl">
-      <thead><tr><th class="c-num">#</th><th>模块</th><th class="c-sec">章</th><th class="c-q">节</th><th class="c-cite">带原题</th><th class="c-status">状态</th><th></th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-  </section>
-
-  <section class="cta">
-    <div class="cta-inner">
-      <div>
-        <h3>发现错误，或者有更好的讲法？</h3>
-        <p>内容以官方文档为准。面经只作线索，不搬他人答案正文。提交 PR 时请附上出处。</p>
+      <div class="hero-stats">
+        <div><b>${MODULES.length}</b><span>模块</span></div>
+        <div><b>${done.length}</b><span>四步法完稿</span></div>
+        <div><b>${totalSec}</b><span>小节</span></div>
+        <div><b>${totalCite}</b><span>节带原题</span></div>
       </div>
-      <a class="cta-btn" href="${SITE.repo}" target="_blank" rel="noopener">在 GitHub 上查看 →</a>
-    </div>
-  </section>
-</main>
-${footer(done.length, totalSec)}`;
+    </section>
 
-  return shell({ title: `${SITE.title} · ${SITE.subtitle}`, body, bodyClass: 'page-home', depth: 0 });
+    <section class="catalog">
+      <div class="catalog-bar">
+        <div class="filters" role="group" aria-label="筛选">
+          <button class="on" data-filter="all">全部 ${MODULES.length}</button>
+          ${GROUPS.map((g) => `<button data-filter="${g}">${g} ${MODULES.filter((m) => m.group === g).length}</button>`).join('')}
+          <button data-filter="done">四步法完稿 ${done.length}</button>
+        </div>
+        <span class="catalog-hint">Go 1.24 Swiss Table / Sync HashTrie · Go 1.25 容器感知 GOMAXPROCS · Go 1.26 Green Tea GC · CloudWeGo</span>
+      </div>
+      <table class="tbl">
+        <thead><tr><th class="c-num">#</th><th>模块</th><th class="c-sec">章</th><th class="c-q">节</th><th class="c-cite">带原题</th><th class="c-status">状态</th><th class="c-go"></th></tr></thead>
+        <tbody>${groupCards}</tbody>
+      </table>
+    </section>
+    ${footer(done.length, totalSec)}
+  </main>
+</div>`;
+
+  return shell({ title: `${SITE.title} · ${SITE.subtitle}`, body, bodyClass: 'page-home', depth: 0, isDoc: false });
 }
 
 /* ---------------------------------------------------------------- 模块页 */
@@ -371,33 +480,21 @@ function buildModule(doc, pos) {
   const prev = MODULES[pos - 1];
   const next = MODULES[pos + 1];
 
-  const sideNav = GROUPS.map(
-    (g) => `<div class="side-group">${g}</div>
-    ${MODULES.filter((m) => m.group === g)
-      .map(
-        (m) => `<a href="../${m.slug}/" class="side-link${m.slug === mod.slug ? ' on' : ''}">
-        <span>${esc(m.title)}</span>${m.status === 'done' ? '<i class="dot dot--done"></i>' : '<i class="dot"></i>'}
-      </a>`
-      )
-      .join('')}`
-  ).join('');
-
-  // 右侧：当前所在章 + 全部小节，滚动联动
   const rail = chapters
     .map((c, i) => {
       const secs = c.sections.filter((x) => x.title);
       return `<div class="rail-ch" data-chapter="${i}">
-      <a class="rail-ch-t" href="#${c.id}"><i>${String(i + 1).padStart(2, '0')}</i><span class="rail-ct">${esc(c.title)}</span><span class="rail-n">${secs.length}</span></a>
+      <a class="rail-ch-t" href="#${c.id}"><span class="rail-ct">${renderInlineTitle(c.title)}</span></a>
       <ol class="rail-secs">
-        ${secs.map((s, si) => `<li><a href="#${s.id}" data-chapter="${i}" data-sec="${si}">${s.no ? `<i>${esc(s.no)}</i>` : ''}${s.star ? '<em class="rail-star">★</em>' : ''}<span>${esc(s.title)}</span></a></li>`).join('')}
+        ${secs.map((s, si) => `<li><a href="#${s.id}" data-chapter="${i}" data-sec="${si}">${s.no ? `<i>${esc(s.no)}</i>` : ''}${s.star ? '<em class="rail-star">★</em>' : ''}<span>${renderInlineTitle(s.title)}</span></a></li>`).join('')}
       </ol>
     </div>`;
     })
     .join('');
 
-  const body = `${masthead(1)}
+  const body = `${masthead(1, true)}
 <div class="doc-shell">
-  <aside class="doc-side"><div class="doc-side-inner">${sideNav}</div></aside>
+  <aside class="doc-side"><div class="doc-side-inner">${buildSideNav(mod.slug)}</div></aside>
 
   <main class="doc-main">
     <div class="mobile-bar">
@@ -407,30 +504,36 @@ function buildModule(doc, pos) {
       </button>
       <div class="mb-panel" id="mb-panel">
         <div class="mb-panel-in">
-          ${chapters.map((c, i) => `<div class="mb-ch">
-            <a class="mb-ch-t" href="#${c.id}"><i>${String(i + 1).padStart(2, '0')}</i>${esc(c.title)}</a>
-            <ol class="mb-secs">${c.sections.filter((x) => x.title).map((s2) => `<li><a href="#${s2.id}">${s2.no ? `<i>${esc(s2.no)}</i>` : ''}${s2.star ? '<em class="rail-star">★</em>' : ''}${esc(s2.title)}</a></li>`).join('')}</ol>
-          </div>`).join('')}
+          ${chapters
+            .map(
+              (c, i) => `<div class="mb-ch">
+            <a class="mb-ch-t" href="#${c.id}"><i>${String(i + 1).padStart(2, '0')}</i>${renderInlineTitle(c.title)}</a>
+            <ol class="mb-secs">${c.sections.filter((x) => x.title).map((s2) => `<li><a href="#${s2.id}">${s2.no ? `<i>${esc(s2.no)}</i>` : ''}${s2.star ? '<em class="rail-star">★</em>' : ''}<span>${renderInlineTitle(s2.title)}</span></a></li>`).join('')}</ol>
+          </div>`
+            )
+            .join('')}
         </div>
       </div>
     </div>
 
-    <div class="doc-crumb">
-      <a href="../">${SITE.title}</a><span>/</span><span>${mod.group}</span><span>/</span><b>${esc(mod.title)}</b>
-      <span class="crumb-status st st--${mod.status}">${mod.status === 'done' ? '完稿' : '大纲'}</span>
-    </div>
-
     <header class="doc-head">
-      <div class="doc-no">${String(pos + 1).padStart(2, '0')}</div>
-      <h1>${esc(mod.title)}</h1>
-      <p class="doc-sub">对标 ${esc(mod.counterpart)}</p>
-      <div class="doc-meta">
-        <span>${stats.chapters} 章</span>
-        <span>${stats.sections} 节</span>
-        <span>${stats.stars} 节高频</span>
-        <span>${stats.cited} 节带原题</span>
+      <div class="doc-head-top">
+        <div class="doc-crumb">
+          <a href="../">${SITE.title}</a><span>/</span><span>${mod.group}</span><span>/</span><b>${esc(mod.title)}</b>
+        </div>
+        <span class="st st--${mod.status}">${mod.status === 'done' ? '四步法完稿' : '待按四步法重写'}</span>
       </div>
-      ${mod.status === 'outline' ? '<div class="doc-warn">这一篇目前是题目大纲：章节已经列全，部分小节的内容待补。</div>' : ''}
+      <div class="doc-title-row">
+        <h1>${esc(mod.title)}</h1>
+        <div class="doc-meta">
+          <span>对标 ${esc(mod.counterpart)}</span>
+          <span>${stats.chapters} 章</span>
+          <span>${stats.sections} 节</span>
+          <span>${stats.stars} 高频</span>
+          <span>${stats.cited} 原题</span>
+        </div>
+      </div>
+      ${mod.status === 'outline' ? '<div class="doc-warn">这一篇还是旧版或题目大纲，待按四步法重写。</div>' : ''}
     </header>
 
     <article class="doc-body">
@@ -442,23 +545,25 @@ function buildModule(doc, pos) {
       ${prev ? `<a class="pager prev" href="../${prev.slug}/"><span>上一篇</span><b>${esc(prev.title)}</b></a>` : '<span></span>'}
       ${next ? `<a class="pager next" href="../${next.slug}/"><span>下一篇</span><b>${esc(next.title)}</b></a>` : '<span></span>'}
     </nav>
+    ${footer(MODULES.filter((m) => m.status === 'done').length, 0)}
   </main>
 
   <aside class="doc-rail">
     <div class="rail-sticky">
-      <div class="rail-now">
-        <div class="rail-now-k">正在阅读</div>
-        <div class="rail-now-ch" id="rail-now-ch">${esc(chapters[0]?.title || '')}</div>
-        <div class="rail-now-sec" id="rail-now-sec"></div>
-      </div>
       <div class="rail-progress"><span id="rail-bar"></span></div>
       <div class="rail-list">${rail}</div>
     </div>
   </aside>
-</div>
-${footer(MODULES.filter((m) => m.status === 'done').length, 0)}`;
+</div>`;
 
-  return shell({ title: `${mod.title} · ${SITE.title}`, body, bodyClass: 'page-doc', depth: 1 });
+  return shell({
+    title: `${mod.title} · ${SITE.title}`,
+    body,
+    bodyClass: 'page-doc',
+    depth: 1,
+    dataAttrs: `data-slug="${esc(mod.slug)}" data-title="${esc(mod.title)}"`,
+    isDoc: true,
+  });
 }
 
 /* ---------------------------------------------------------------- 主流程 */
@@ -493,7 +598,8 @@ function main() {
     shell({
       title: `404 · ${SITE.title}`,
       depth: 0,
-      body: `${masthead(0)}<main class="notfound"><h1>404</h1><p>这一页不存在，或者还没写。</p><a href="./">回目录</a></main>`,
+      body: `${masthead(0, false)}<main class="notfound"><h1>404</h1><p>这一页不存在，或者还没写。</p><a href="./">回目录</a></main>`,
+      isDoc: false,
     })
   );
   fs.writeFileSync(path.join(DIST, '.nojekyll'), '');
