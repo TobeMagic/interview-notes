@@ -6,7 +6,7 @@
 
 ## 这是什么
 
-市面上讲 Java 的八股文已经足够多，前端、Node、Go 和数据库这一侧却散落在面经帖、博客和口口相传里。本仓库按大脑记忆规律（精细编码 + 双重编码 + 3±1 组块 + 主动提取）统一编排，每一节都能顺着痛点看懂、上场直接用第一人称口述出来。
+市面上讲 Java 的八股文已经足够多，前端、Node、Go 和数据库这一侧却散落在面经帖、博客和口口相传里。本仓库全部 14 篇均按大脑记忆规律（精细编码 + 双重编码 + 3±1 组块 + 主动提取）统一编排，每一节都能顺着痛点看懂、上场直接用第一人称口述出来。
 
 三条基本原则：
 
@@ -14,31 +14,35 @@
 2. **拆分**：换了机制才另开一节，不把 InnoDB 间隙锁、CMS、双亲委派这类 Java 题硬翻过来。
 3. **时效**：网上答案大面积过时的地方，明确标出版本分界：
    - TypeScript 7.0 起编译器为 Go 一比一移植原生端口
-   - Go 1.24 起内置 `map` 改为 Swiss Table，`sync.Map` 改为并发 `HashTrieMap`
-   - Go 1.25 起 Linux 容器环境 `GOMAXPROCS` 原生感知 cgroup CPU limit，并新增 `sync.WaitGroup.Go`
-   - Go 1.26 起 Green Tea GC 成为默认垃圾回收器
-   - Go 1.22 起 `for` 循环变量按每次迭代新建，由 `go.mod` 的 `go` 版本行门控
+   - React Compiler 1.0（2025-10）正式稳定，支持编译期自动记忆化
+   - Vite 7 纯 ESM（Node 20.19+/22.12+ 原生 `require(esm)`），Vite 8 默认切至 Rust 写的 Rolldown
+   - React Native 0.82（2025-10）起只支持新架构，0.84（2026-02）起默认启用 Hermes V1
+   - Node.js 24.12+ 稳定内置 TypeScript 类型剥离，`require(esm)` 默认启用
+   - NestJS 11 默认集成 Express v5（命名通配符 `*splat` 与 `simple` query parser）
+   - Go 1.24 起内置 `map` 改为 Swiss Table、`sync.Map` 改为并发 `HashTrieMap`；Go 1.25 容器感知 `GOMAXPROCS` 与 `sync.WaitGroup.Go`；Go 1.26 默认启用 Green Tea GC
+   - PostgreSQL 18 引入异步 I/O（AIO）与多列 B-tree Skip Scan
+   - MongoDB 8.0 WiredTiger 默认 B+ 树，分片新增 `unshardCollection`、`moveCollection` 与 `Config Shard`
 
 面经只保留**公司、轮次、原题一句、链接**，不搬他人答案正文；关键结论标注官方文档出处。
 
-## 篇目（共 14 篇）
+## 篇目（共 14 篇，已全部按四步法完稿）
 
 | # | 模块 | 文件 | 对标 | 状态 |
 |---|---|---|---|---|
 | 01 | TypeScript | `content/typescript.md` | Java SE + 集合 | 四步法完稿（11 章 44 节） |
 | 02 | 浏览器 | `content/browser.md` | JVM 的运行模型 | 四步法完稿（9 章 32 节） |
-| 03 | React | `content/react.md` | Spring 的渲染模型 | 旧格式正文，待按四步法重写 |
-| 04 | 工程化 | `content/tooling.md` | 源站无对标篇 | 旧格式正文，待按四步法重写 |
-| 05 | React Native | `content/react-native.md` | Spring 的端上版本 | 旧格式正文，待按四步法重写 |
-| 06 | Node 运行时 | `content/node-runtime.md` | JVM + 并发 | 旧格式正文，待按四步法重写 |
-| 07 | NestJS | `content/nestjs.md` | Spring | 旧格式正文，待按四步法重写 |
+| 03 | React | `content/react.md` | Spring 的渲染模型 | 四步法完稿（6 章 24 节） |
+| 04 | 工程化 | `content/tooling.md` | 源站无对标篇 | 四步法完稿（4 章 15 节） |
+| 05 | React Native | `content/react-native.md` | Spring 的端上版本 | 四步法完稿（5 章 16 节） |
+| 06 | Node 运行时 | `content/node-runtime.md` | JVM + 并发 | 四步法完稿（6 章 16 节） |
+| 07 | NestJS | `content/nestjs.md` | Spring | 四步法完稿（4 章 15 节） |
 | 08 | Go 语言 | `content/go-language.md` | Java SE + 集合 | 四步法完稿（10 章 32 节） |
 | 09 | Go 运行时 | `content/go-runtime.md` | JVM | 四步法完稿（4 章 17 节） |
 | 10 | Go 并发 | `content/go-concurrency.md` | Java 并发 | 四步法完稿（5 章 21 节） |
 | 11 | gRPC | `content/grpc.md` | 微服务远程调用 | 四步法完稿（5 章 15 节） |
 | 12 | Go 框架与字节栈 | `content/go-frameworks.md` | Spring Boot / Netty / MyBatis | 四步法完稿（4 章 14 节） |
-| 13 | PostgreSQL | `content/postgresql.md` | MySQL 的章节，机制换掉 | 题目大纲，待补正文 |
-| 14 | MongoDB | `content/mongodb.md` | 同一骨架，删掉纯 SQL 题 | 题目大纲，待补正文 |
+| 13 | PostgreSQL | `content/postgresql.md` | MySQL 的章节，机制换掉 | 四步法完稿（5 章 11 节） |
+| 14 | MongoDB | `content/mongodb.md` | 同一骨架，删掉纯 SQL 题 | 四步法完稿（4 章 12 节） |
 
 ## 写作方法规范（所有 AI 与贡献者必须遵守）
 
@@ -78,7 +82,7 @@
 
 1. **标题标星**：高频考题在 `###` 标题编号后加 `🌟`（侧边目录自动渲染为 ★），禁止使用感叹号。
 2. **面经真实性**：有已核对的公开原题才写 `**面经**`；没查到的直接省略该块，不要写「暂无」占位，更严禁编造公司。
-3. **Markdown 解析避坑**：粗体不要紧贴中文引号写成 `**「词」**`（marked 不会解析成加粗），必须写成「**词**」。
+3. **Markdown 解析避坑**：粗体不要把中文引号或中文括号包在 `**` 里面再紧贴汉字（如 `**「词」**`、`！**流（Stream）**把` 都会因 CommonMark 边界判定露出原始星号），必须写成「**词**」和 `**流**（Stream）把`。
 4. **章名与附录**：`##` 是章，`###` 是编号小节；文末保留 `## 面经汇总索引`、`## 依据`（如有版本争议）和 `## 这一篇没写的东西`。
 
 ## 站内批注与 GitHub Issues 联动
