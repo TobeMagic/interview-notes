@@ -4,32 +4,32 @@
 
 - 线上站点：https://tobemagic.github.io/interview-notes/
 - 仓库地址：https://github.com/TobeMagic/interview-notes
-- 推送方式：如果 `git push` 在 `github.com:443` 被网络阻断，先本地 `git commit`，再运行 `node scripts/api-push.mjs --message "..."` 通过 GitHub API 推送（Pages 由 `.github/workflows/deploy.yml` 自动构建，`dist/` 不入库）。
+- 推送方式：如果 `git push` 在 `github.com:443` 被网络阻断，先本地 `git commit`，再运行 `NODE_USE_ENV_PROXY=1 node scripts/api-push.mjs --message "..."` 通过 GitHub API 推送（Pages 由 `.github/workflows/deploy.yml` 自动构建，`dist/` 不入库）。
 
 ---
 
-## 一、篇目范围与当前进度（共 14 篇）
+## 一、篇目范围与当前进度（全部 14 篇均已完稿）
 
 模块顺序与元数据以 `site.config.mjs` 的 `MODULES` 为准，章名与节目录直接落在 `content/*.md` 的 `##` / `###` 中，不额外维护容易过期的独立大纲表。
 
-| 分组 | 模块 | 文件 | 状态 | 说明 |
+| 分组 | 模块 | 文件 | 状态 | 规模 |
 |---|---|---|---|---|
 | 前端 | TypeScript | `content/typescript.md` | **已完稿（四步法）** | 11 章 44 节 |
 | 前端 | 浏览器 | `content/browser.md` | **已完稿（四步法）** | 9 章 32 节 |
-| 前端 | React | `content/react.md` | 待重写（旧格式） | 6 章 24 节，Vue 对比合并在此篇，不单开 Vue |
-| 前端 | 工程化 | `content/tooling.md` | 待重写（旧格式） | 4 章 15 节 |
-| 前端 | React Native | `content/react-native.md` | 待重写（旧格式） | 5 章 16 节 |
-| Node | Node 运行时 | `content/node-runtime.md` | 待重写（旧格式） | 6 章 16 节 |
-| Node | NestJS | `content/nestjs.md` | 待重写（旧格式） | 4 章 15 节 |
+| 前端 | React | `content/react.md` | **已完稿（四步法）** | 6 章 24 节（含 Vue 对比） |
+| 前端 | 工程化 | `content/tooling.md` | **已完稿（四步法）** | 4 章 15 节 |
+| 前端 | React Native | `content/react-native.md` | **已完稿（四步法）** | 5 章 16 节 |
+| Node | Node 运行时 | `content/node-runtime.md` | **已完稿（四步法）** | 6 章 16 节 |
+| Node | NestJS | `content/nestjs.md` | **已完稿（四步法）** | 4 章 15 节 |
 | Go | Go 语言 | `content/go-language.md` | **已完稿（四步法）** | 10 章 32 节 |
 | Go | Go 运行时 | `content/go-runtime.md` | **已完稿（四步法）** | 4 章 17 节 |
 | Go | Go 并发 | `content/go-concurrency.md` | **已完稿（四步法）** | 5 章 21 节 |
 | Go | gRPC | `content/grpc.md` | **已完稿（四步法）** | 5 章 15 节 |
 | Go | Go 框架与字节栈 | `content/go-frameworks.md` | **已完稿（四步法）** | 4 章 14 节（Netpoll/Kitex/Hertz/Sonic/Gin/GORM/go-zero/Kratos） |
-| 数据库 | PostgreSQL | `content/postgresql.md` | 题目大纲 | 5 章题目，待补全四步法正文 |
-| 数据库 | MongoDB | `content/mongodb.md` | 题目大纲 | 5 章题目，待补全四步法正文 |
+| 数据库 | PostgreSQL | `content/postgresql.md` | **已完稿（四步法）** | 5 章 11 节 |
+| 数据库 | MongoDB | `content/mongodb.md` | **已完稿（四步法）** | 4 章 12 节 |
 
-注意：`site.config.mjs` 里 `status: 'outline'` 对应界面显示「待重写」，包括「旧格式正文」和「题目大纲」两类。重写剩余模块时，**必须保留原文件已有的章节标题、题号、核心知识点与已核对的公开面经链接**，不要把旧正文当空白覆盖丢掉！
+后续迭代或修改现有篇目时，**必须保留已有已核对的公开面经链接与 `## 面经汇总索引` / `## 依据` / `## 这一篇没写的东西`**。如果需要新开新模块（例如 Rust），必须由用户明确要求并在 `site.config.mjs` 的 `MODULES` 中新增。
 
 未纳入的通用计算机基础（Redis、MySQL、操作系统、计算机网络通论、分布式理论、手撕算法）继续依托外部经典题库，不在本仓库重复造轮子（仅「Go 框架与字节栈」第 14 节保留与 Go 高并发结合的缓存一致性/Kafka 幂等实战）；事件循环输出题留在 `content/browser.md`。
 
@@ -37,7 +37,7 @@
 
 ## 二、认知记忆四步法写作规范（不可违反）
 
-所有新写或重写的章节，必须以 `content/typescript.md`、`content/browser.md`、`content/go-language.md`、`content/go-runtime.md`、`content/go-concurrency.md`、`content/grpc.md`、`content/go-frameworks.md` 为唯一参照模板，严格禁止沿用旧版的「一句话 + 展开 + 追问 + 细节」模板。
+所有新写、补充或改写的章节，必须严格遵循本规范，严禁退回旧版的「一句话 + 展开 + 追问 + 细节」模板。
 
 ### 1. 每节固定四步结构
 
@@ -59,22 +59,25 @@
 ### 2. 面经、汇总索引与边界
 
 - **`**面经**`（可选，紧跟考场口述之后）**：只放真实核对过的公开面经，格式为 `- 公司 · 轮次：原题一句。https://...`。如果该节暂无核对过的公开原题，**直接省略 `**面经**` 这一块**（不要写「暂无已核对的公开原题」，也严禁编造公司名、严禁搬运他人回答正文）。
-- **合并与拆分原则**：同一场面试会连续追问的机制（如 `type` 与 `interface`、GORM 连接池与打满排查）合并在一节讲透，不拆成零碎「追问：……」；只有底层机制切换时才另起一节。
+- **合并与拆分原则**：同一场面试会连续追问的机制合并在一节讲透，不拆成零碎「追问：……」；只有底层机制切换时才另起一节。
 - **文末附录**：每篇末尾保留 `## 面经汇总索引`（表格对照公司/轮次/原题/对应节 + 来源链接）、`## 依据`（凡涉及版本变动或框架细节必附官方文档链接）和 `## 这一篇没写的东西`（明确跨篇引用边界）。
 
 ### 3. 时效性与版本分界硬规则
 
 凡是网上面经答案大面积过时、或者存在版本分界的技术点，**必须通过 WebSearch / 官方文档核对**并在正文、锚点、口述里写明版本号：
 - TypeScript 7.0：Go 原生移植编译器（全量构建 8–12 倍提速）
-- Go 1.22：`for` 循环变量每轮新建（由 `go.mod` 语言版本门控）
-- Go 1.24：内置 `map` 重写为 Swiss Table；`sync.Map` 底层重写为并发 `HashTrieMap`
-- Go 1.25：Linux 容器内 `GOMAXPROCS` 原生感知 cgroup CPU limit；新增 `sync.WaitGroup.Go`
-- Go 1.26：Green Tea GC 成为默认垃圾回收器
-- React / Node / NestJS / PostgreSQL / MongoDB 后续重写时同样必须先查最新官方文档核实版本变化。
+- React Compiler 1.0（2025-10）：编译期自动记忆化，配合 React 19
+- Vite 7 / 8：Vite 7 纯 ESM 依赖 Node `require(esm)`，Vite 8 默认切至 Rust 写的 Rolldown
+- React Native 0.82 / 0.84：0.82（2025-10）起纯新架构移除旧开关；0.84（2026-02）起默认 Hermes V1
+- Node.js 22 / 24 LTS：20.19+/22.12+ 默认支持 `require(esm)`；24.12+ 稳定支持内置可擦除语法 TypeScript 类型剥离
+- NestJS 11：要求 Node >= 20，默认集成 Express v5（命名通配符 `*splat`）；仍需 `experimentalDecorators` + `emitDecoratorMetadata`
+- Go 1.22–1.26：1.22 循环变量按轮新建（`go.mod` 门控）；1.24 map 改为 Swiss Table、`sync.Map` 改为并发 `HashTrieMap`；1.25 Linux 容器 `GOMAXPROCS` 原生感知 cgroup 与新增 `sync.WaitGroup.Go`；1.26 默认启用 Green Tea GC
+- PostgreSQL 18：原生异步 I/O 子系统（`io_method`）与多列 B-tree Skip Scan
+- MongoDB 8.0：WiredTiger 默认 B+ 树；分片新增 `unshardCollection`、`moveCollection` 与 `Config Shard`
 
 ### 4. Markdown 排版避坑
 
-- **禁止粗体符号紧贴中文引号**：不要写 `**「词」**` 或 `**『词』**`，`marked` 会因为标点边界判定失败而把 `**` 原样吐在网页上！必须写成 「**词**」 或 `「**词**」`。
+- **禁止粗体符号紧贴中文引号、中文括号与内联代码**：不要写 `**「词」**`、`『词』` 裹在 `**` 里面，也不要写 `**词（英文）**后面直接接中文字` 或 `**\`code\`（说明）**` 紧贴中文字符（CommonMark 规则下右侧括号/引号接中文会让 `marked` 保留原始 `**`）！统一写成 「**词**」、`**词**（英文）` 以及 **`code`（说明）**。
 - **高频星标**：只在 `###` 标题编号后加 `🌟`（侧边目录自动渲染为 ★），禁止使用感叹号 `⚠️` 标注高频。
 - **图解方式**：全部使用代码块内的紧凑字符框图，不外挂难以随正文演进的图片文件。
 
@@ -88,4 +91,4 @@
    ```bash
    node build.mjs --check
    ```
-   检查每个已完稿篇目的四步标签完整性、无残余 `**` 字符，并用无头浏览器核对桌面宽屏（约 1440/1920 宽）与手机窄屏（390 宽）无横向溢出、手机目录抽屉与批注弹窗工作正常，然后再提交并推送。
+   检查所有 14 篇的四步标签完整性、渲染 HTML 中无残余 `**` 字符，并用无头浏览器核对桌面宽屏与手机窄屏无横向溢出、手机目录抽屉与批注弹窗工作正常，然后再提交并推送。
