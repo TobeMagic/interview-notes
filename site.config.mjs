@@ -18,6 +18,8 @@ export const SITE = {
  * counterpart: 对标的 Java 侧模块，用于目录副标题。
  */
 export const MODULES = [
+  { slug: 'java-quick-review', group: 'Java', title: '快速复习',   counterpart: '本站的主线：计算机基础 + Java 八股 + 场景题', status: 'done' },
+
   { slug: 'typescript',    group: '前端',   title: 'TypeScript',    counterpart: 'Java SE + 集合', status: 'done' },
   { slug: 'browser',       group: '前端',   title: '浏览器',         counterpart: 'JVM 的运行模型', status: 'done' },
   { slug: 'react',         group: '前端',   title: 'React',         counterpart: 'Spring 的渲染模型', status: 'done' },
@@ -37,4 +39,4 @@ export const MODULES = [
   { slug: 'mongodb',       group: '数据库', title: 'MongoDB',       counterpart: '同一骨架，删掉纯 SQL 题', status: 'done' },
 ];
 
-export const GROUPS = ['前端', 'Node', 'Go', '数据库'];
+export const GROUPS = ['Java', '前端', 'Node', 'Go', '数据库'];
